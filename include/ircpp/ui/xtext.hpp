@@ -22,6 +22,7 @@
 #include <ircpp/irc/format.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -34,21 +35,98 @@ struct ChatLine {
     bool selected = false;
 };
 
+/// The byte offset of codepoint `cp` in `s` (its size past the end).
+[[nodiscard]] inline std::size_t cp_offset(std::string_view s, int cp) noexcept {
+    std::size_t i = 0;
+    for (int n = 0; i < s.size(); ++i) {
+        if ((static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) continue;
+        if (n++ == cp) return i;
+    }
+    return s.size();
+}
+/// Codepoints [a, b) of `s`.
+[[nodiscard]] inline std::string cp_substr(std::string_view s, int a, int b) {
+    const std::size_t x = cp_offset(s, std::max(a, 0)), y = cp_offset(s, std::max(b, a));
+    return std::string{s.substr(x, y - x)};
+}
+
+/// Where each row of a message starts when it is word-wrapped to `cols`
+/// columns of the (monospace) chat font, in codepoints of its plain text.
+/// A word that doesn't fit moves to the next row; one longer than a row is
+/// broken. The paragraph wraps the same way, so this is its exact shape.
+[[nodiscard]] inline std::vector<int> wrap_starts(std::string_view plain, int cols) {
+    cols = std::max(cols, 1);
+    std::vector<int> starts{0};
+    int col = 0, cp = 0, row_start = 0;
+    std::size_t i = 0;
+    while (i < plain.size()) {
+        std::size_t j = plain.find(' ', i);
+        j = j == std::string_view::npos ? plain.size() : plain.find_first_not_of(' ', j);
+        if (j == std::string_view::npos) j = plain.size();
+        const std::string_view word = plain.substr(i, j - i);
+        const int len = utf8_len(word);
+        std::size_t trail = 0;
+        while (trail < word.size() && word[word.size() - 1 - trail] == ' ') ++trail;
+        const int trimmed = len - static_cast<int>(trail);
+        if (col > 0 && col + trimmed > cols) { row_start = cp; starts.push_back(cp); col = 0; }
+        col += len;
+        cp += len;
+        while (col > cols) { row_start += cols; starts.push_back(row_start); col -= cols; }
+        i = j;
+    }
+    return starts;
+}
+
+/// A place in the chat: a line, and a codepoint of its message text (-1:
+/// the left of the line, where a selection takes whole lines).
+struct ChatPos {
+    int line = -1, col = -1;
+    friend constexpr bool operator==(ChatPos, ChatPos) = default;
+};
+
 struct ChatState {
     std::vector<ChatLine> lines;
     int marker_after = -1;    ///< the marker line goes under this line
     int hover_url_line = -1;  ///< the line whose link the pointer is on
     int new_lines = 0;        ///< lines that came in while scrolled up
     ScrollState scroll{};     ///< offset.y huge: stuck to the bottom
-    /// a drag selection, whole lines [min, max] of the two (-1: none)
+    /// a drag selection from the anchor to the end (-1: none). With the
+    /// columns at -1 it takes whole lines [min, max]; else it runs from one
+    /// character of the message text to another, as in a text view.
     int sel_anchor = -1, sel_end = -1;
+    int sel_anchor_col = -1, sel_end_col = -1;
     /// where each line starts, in content px: written by xtext() as it
     /// lays the lines out, so a press can be mapped to a line
     mutable std::vector<float> tops{};
+    /// the links on screen, in the order xtext() drew them: (line, url).
+    /// Link k is the node id_of(id + "-url", k).
+    mutable std::vector<std::pair<int, std::string>> urls{};
+    /// the message column, as xtext() last laid it out: where it starts,
+    /// how wide it is, one cell and one row of the font
+    mutable float text_x = 0, text_w = 0, cell_w = 8, line_h = 16;
 
+    [[nodiscard]] bool char_mode() const noexcept { return sel_anchor_col >= 0; }
+    [[nodiscard]] bool has_selection() const noexcept {
+        if (sel_anchor < 0 || sel_end < 0) return false;
+        return !char_mode() || sel_anchor != sel_end || sel_anchor_col != sel_end_col;
+    }
+    /// the selection's ends, first one first
+    [[nodiscard]] std::pair<ChatPos, ChatPos> ordered() const noexcept {
+        ChatPos a{sel_anchor, sel_anchor_col}, b{sel_end, sel_end_col};
+        if (b.line < a.line || (b.line == a.line && b.col < a.col)) std::swap(a, b);
+        return {a, b};
+    }
     [[nodiscard]] bool in_selection(int i) const noexcept {
         if (sel_anchor < 0 || sel_end < 0) return false;
         return i >= std::min(sel_anchor, sel_end) && i <= std::max(sel_anchor, sel_end);
+    }
+    /// The selected codepoints of line i's message text, in a character
+    /// selection ({-1, -1}: none of it).
+    [[nodiscard]] std::pair<int, int> selected_cols(int i) const noexcept {
+        if (!char_mode() || !has_selection() || !in_selection(i)) return {-1, -1};
+        const auto [a, b] = ordered();
+        constexpr int all = 1 << 30;
+        return {i == a.line ? a.col : 0, i == b.line ? b.col : all};
     }
     /// the line at content y (from tops)
     [[nodiscard]] int line_at(float y) const noexcept {
@@ -57,7 +135,91 @@ struct ChatState {
         const int i = static_cast<int>(it - tops.begin()) - 1;
         return std::clamp(i, 0, static_cast<int>(lines.size()) - 1);
     }
+    /// The place under (x, content y), from the last layout.
+    [[nodiscard]] ChatPos pos_at(float x, float y) const {
+        const int line = line_at(y);
+        if (line < 0 || lines[static_cast<std::size_t>(line)].day) return {line, -1};
+        if (x < text_x) return {line, -1};
+        const std::string plain = strip_irc(split_tab(lines[static_cast<std::size_t>(line)].text).right);
+        const std::vector<int> starts = wrap_starts(plain, static_cast<int>(text_w / std::max(cell_w, 1.0f)));
+        const int r = std::clamp(static_cast<int>((y - tops[static_cast<std::size_t>(line)]) / std::max(line_h, 1.0f)), 0,
+                                 static_cast<int>(starts.size()) - 1);
+        const int row_end = r + 1 < static_cast<int>(starts.size()) ? starts[static_cast<std::size_t>(r) + 1] : utf8_len(plain);
+        const int k = static_cast<int>(std::round((x - text_x) / std::max(cell_w, 1.0f)));
+        return {line, starts[static_cast<std::size_t>(r)] + std::clamp(k, 0, row_end - starts[static_cast<std::size_t>(r)])};
+    }
+    /// The word (or link) at a place: its codepoints [first, second).
+    [[nodiscard]] std::pair<int, int> word_at(ChatPos p) const {
+        if (p.line < 0 || p.col < 0) return {-1, -1};
+        const std::string plain = strip_irc(split_tab(lines[static_cast<std::size_t>(p.line)].text).right);
+        std::vector<std::size_t> at;   // byte offset of each codepoint
+        for (std::size_t i = 0; i < plain.size(); ++i)
+            if ((static_cast<unsigned char>(plain[i]) & 0xC0) != 0x80) at.push_back(i);
+        const int n = static_cast<int>(at.size());
+        const auto space = [&](int c) { return c < 0 || c >= n || plain[at[static_cast<std::size_t>(c)]] == ' '; };
+        int a = std::min(p.col, n), b = a;
+        if (space(a) && !space(a - 1)) a = b = a - 1;
+        if (space(a)) return {p.col, p.col};
+        while (!space(a - 1)) --a;
+        while (!space(b)) ++b;
+        return {a, b};
+    }
 };
+
+/// The selected text, as it would be pasted: a character selection copies
+/// what's highlighted (later lines with their nick), a line selection whole
+/// lines with their stamps.
+[[nodiscard]] inline std::string selected_chat_text(const ChatState& ch) {
+    if (!ch.has_selection()) return {};
+    std::string out;
+    const int a = std::min(ch.sel_anchor, ch.sel_end), b = std::max(ch.sel_anchor, ch.sel_end);
+    for (int i = a; i <= b && i < static_cast<int>(ch.lines.size()); ++i) {
+        const ChatLine& l = ch.lines[static_cast<std::size_t>(i)];
+        const Split sp = split_tab(l.text);
+        const std::string left = strip_irc(sp.left), right = strip_irc(sp.right);
+        if (!ch.char_mode()) {
+            out += l.stamp + left + (left.empty() ? "" : " ") + right + "\n";
+            continue;
+        }
+        const auto [c0, c1] = ch.selected_cols(i);
+        if (i > a) out += "\n" + (left.empty() ? std::string{} : left + " ");
+        out += cp_substr(right, c0, c1);
+    }
+    return out;
+}
+
+/// Selecting in the chat with the pointer, as a text view does: a press on
+/// the message text starts a character selection (a double press takes the
+/// word, a triple the line), a press left of it -- on the stamp or nick --
+/// takes whole lines. `x`, `y`: in the chat's content (scrolled) space.
+namespace chat_select {
+inline void press(ChatState& ch, float x, float y, int count) {
+    const ChatPos p = ch.pos_at(x, y);
+    ch.sel_anchor = p.line;
+    ch.sel_end = -1;
+    ch.sel_anchor_col = ch.sel_end_col = -1;
+    if (p.line < 0) return;
+    if (count >= 3 || (count == 2 && p.col < 0)) { ch.sel_end = p.line; return; }
+    if (count == 2) {
+        const auto [a, b] = ch.word_at(p);
+        ch.sel_end = p.line;
+        ch.sel_anchor_col = a;
+        ch.sel_end_col = b;
+        return;
+    }
+    ch.sel_anchor_col = p.col;   // -1 on the left: whole lines
+}
+inline void drag(ChatState& ch, float x, float y) {
+    if (ch.sel_anchor < 0) return;
+    const ChatPos p = ch.pos_at(x, y);
+    ch.sel_end = p.line;
+    if (ch.char_mode()) ch.sel_end_col = p.col < 0 ? 0 : p.col;
+}
+inline void clear(ChatState& ch) {
+    ch.sel_anchor = ch.sel_end = -1;
+    ch.sel_anchor_col = ch.sel_end_col = -1;
+}
+}  // namespace chat_select
 
 inline constexpr float xtext_margin = 2.0f;        // the left margin
 inline constexpr float xtext_max_indent = 256.0f;  // text_max_indent
@@ -71,6 +233,14 @@ namespace detail {
 [[nodiscard]] inline bool is_url(std::string_view w) {
     return w.starts_with("http://") || w.starts_with("https://") || w.starts_with("www.") ||
            w.starts_with("irc://") || w.starts_with("ircs://");
+}
+/// A link as written in text, less the punctuation that ends a sentence.
+[[nodiscard]] inline std::string url_of(std::string_view w) {
+    while (!w.empty() && (w.back() == ' ' || w.back() == '.' || w.back() == ',' || w.back() == '!' || w.back() == '?'
+                          || w.back() == ':' || w.back() == ';' || w.back() == '\'' || w.back() == '"'
+                          || (w.back() == ')' && w.find('(') == std::string_view::npos)))
+        w.remove_suffix(1);
+    return std::string{w};
 }
 
 /// one styled piece of text in the chat font
@@ -90,14 +260,28 @@ namespace detail {
 
 }  // namespace detail
 
+/// Where a paragraph's links go: their node ids are id_of(id, k) for k
+/// counting up from out->size(), and each is recorded with its line.
+struct LinkSink {
+    std::string_view id;
+    int line = -1;
+    std::vector<std::pair<int, std::string>>* out = nullptr;
+};
+
 /// The right-hand text of one line: one node when it is a single style
 /// (most lines), else a node per word so styles can change mid-line and the
-/// line still wraps word by word.
-[[nodiscard]] inline Node chat_paragraph(const Ui& u, std::string_view s, bool selected, bool link_hover) {
+/// line still wraps word by word. With `links`, every link is a node of its
+/// own that underlines under the pointer. `sel`: codepoints [first, second)
+/// drawn selected (a character selection).
+[[nodiscard]] inline Node chat_paragraph(const Ui& u, std::string_view s, bool selected, bool link_hover,
+                                         LinkSink links = {}, std::pair<int, int> sel = {-1, -1}) {
     const Look& L = u.L;
     const Rgb dflt = selected ? L.pal.mark_fg() : L.pal.fg();
     const std::vector<Run> runs = parse_irc(s);
     std::vector<Node> words;
+    bool last_plain = false;   // the last node is one text node (spaces can join it)
+    int cp = 0;                // codepoints of plain text so far
+    const bool has_sel = sel.first >= 0 && sel.second > sel.first;
     for (const Run& r : runs) {
         Rgb ink = detail::run_fg(L, r, dflt);
         std::optional<Rgb> back;
@@ -105,25 +289,56 @@ namespace detail {
         else if (r.bg >= 0) back = L.pal[r.bg];
         if (r.reverse) { const Rgb f = ink; ink = back.value_or(L.pal.bg()); back = f; }
         if (selected) { ink = L.pal.mark_fg(); back.reset(); }
+        // a piece of a word, selected or not
+        const auto piece = [&](std::string t, bool sel_piece, bool underline) {
+            return sel_piece ? detail::chat_text(u, std::move(t), L.pal.mark_fg(), std::nullopt, r, underline)
+                             : detail::chat_text(u, std::move(t), ink, back, r, underline);
+        };
         // split into words, each keeping its trailing spaces; spaces that
         // open a run go onto the previous word, so a wrapped line never
         // starts with a blank
         std::size_t i = 0;
-        if (!words.empty() && !r.text.empty() && r.text[0] == ' ' && !back
+        if (!words.empty() && last_plain && !has_sel && !r.text.empty() && r.text[0] == ' ' && !back
             && !words.back().style().text.underline && !words.back().style().text.strikethrough
             && !words.back().style().fill.visible()) {
             const std::size_t lead = r.text.find_first_not_of(' ');
             const std::size_t n = lead == std::string::npos ? r.text.size() : lead;
             words.back().set_text(std::string{words.back().text()} + std::string(n, ' '));
             i = n;
+            cp += static_cast<int>(n);
         }
         while (i < r.text.size()) {
             std::size_t j = r.text.find(' ', i);
             j = j == std::string::npos ? r.text.size() : r.text.find_first_not_of(' ', j);
             if (j == std::string::npos) j = r.text.size();
             std::string w = r.text.substr(i, j - i);
-            const bool link = link_hover && detail::is_url(w);
-            words.push_back(detail::chat_text(u, std::move(w), ink, back, r, link));
+            const int len = utf8_len(w);
+            const bool is_link = detail::is_url(w);
+            const bool hot = is_link && links.out != nullptr && u.hov(links.id, links.out->size());
+            const bool underline = hot || (link_hover && is_link);
+            // the selection cuts the word into up to three pieces, kept
+            // together so the word still wraps as one
+            const int a = has_sel ? std::clamp(sel.first - cp, 0, len) : 0;
+            const int b = has_sel ? std::clamp(sel.second - cp, 0, len) : 0;
+            Node n;
+            if (a >= b) n = piece(w, false, underline);
+            else if (a == 0 && b == len) n = piece(w, true, underline);
+            else {
+                std::vector<Node> parts;
+                if (a > 0) parts.push_back(piece(cp_substr(w, 0, a), false, underline));
+                parts.push_back(piece(cp_substr(w, a, b), true, underline));
+                if (b < len) parts.push_back(piece(cp_substr(w, b, len), false, underline));
+                n = h_list(std::move(parts)).build();
+            }
+            last_plain = a >= b || (a == 0 && b == len);
+            if (is_link && links.out != nullptr) {
+                const std::size_t k = links.out->size();
+                links.out->emplace_back(links.line, detail::url_of(w));
+                n.style().id = node_id(links.id, k);
+                n.style().cursor = CursorShape::pointer;
+            }
+            words.push_back(std::move(n));
+            cp += len;
             i = j;
         }
     }
@@ -151,25 +366,7 @@ namespace detail {
 /// font: word wrap, as the paragraph does it.
 [[nodiscard]] inline int chat_rows(const Ui& u, std::string_view right, float width) {
     const float cell = std::max(u.cell(), 1.0f);
-    const int cols = std::max(static_cast<int>(width / cell), 1);
-    const std::string s = strip_irc(right);
-    int rows = 1, col = 0;
-    std::size_t i = 0;
-    while (i < s.size()) {
-        std::size_t j = s.find(' ', i);
-        j = j == std::string::npos ? s.size() : s.find_first_not_of(' ', j);
-        if (j == std::string::npos) j = s.size();
-        const std::string_view word = std::string_view{s}.substr(i, j - i);
-        const int len = utf8_len(word);
-        std::size_t trail = 0;
-        while (trail < word.size() && word[word.size() - 1 - trail] == ' ') ++trail;
-        const int trimmed = len - static_cast<int>(trail);
-        if (col > 0 && col + trimmed > cols) { ++rows; col = 0; }
-        col += len;
-        while (col > cols) { ++rows; col -= cols; }
-        i = j;
-    }
-    return rows;
+    return static_cast<int>(wrap_starts(strip_irc(right), static_cast<int>(width / cell)).size());
 }
 
 /// The chat box. The scroll region is id_of(id); the jump button id_of(id, 1).
@@ -187,24 +384,49 @@ namespace detail {
     const float area_w = (area_width > 0 ? area_width : u.c.size.x * 0.6f) - L.scrollbar_w();
     // the message column: what's right of the indent, less xtext's right margin
     const float right_w = std::max(area_w - (L.prefs.indent ? indent : 0.0f) - 8.0f, 40.0f);
+    // remembered, so a press can be turned into a character
+    s.text_x = L.prefs.indent ? indent : 1.0e9f;   // without the indent, selections take whole lines
+    s.text_w = right_w;
+    s.cell_w = space;
+    s.line_h = lh;
 
+    // Every line's height is known before anything is built (the font is
+    // monospace), so only the lines near the viewport become nodes; spacers
+    // stand in for the rest. 2000 lines of scrollback cost what 60 do.
+    const std::size_t count = s.lines.size();
+    const bool marker_shown = L.prefs.show_marker && s.marker_after >= 0;
+    std::vector<float> heights(count, lh);
+    s.tops.assign(count, 0.0f);
+    float total = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        s.tops[i] = total;
+        const ChatLine& l = s.lines[i];
+        if (!l.day) heights[i] = lh * static_cast<float>(chat_rows(u, split_tab(l.text).right, right_w));
+        if (marker_shown && static_cast<int>(i) == s.marker_after) heights[i] += 1;
+        total += heights[i];
+    }
+    const float view_h = s.scroll.viewport.y > 0 ? s.scroll.viewport.y : std::max(u.c.size.y, 600.0f);
+    const float view_top = std::clamp(s.scroll.offset.y, 0.0f, std::max(total - view_h, 0.0f));
+    const float lo = view_top - view_h, hi = view_top + 2 * view_h;
+    std::size_t first = 0, last = count;   // [first, last) are built
+    while (first < count && s.tops[first] + heights[first] < lo) ++first;
+    while (last > first && s.tops[last - 1] > hi) --last;
+
+    s.urls.clear();
+    const std::string url_id = std::string{id} + "-url";
     std::vector<Node> rows;
-    rows.reserve(s.lines.size() + 1);
-    s.tops.assign(s.lines.size(), 0.0f);
-    float y = 0;
-    for (std::size_t i = 0; i < s.lines.size(); ++i) {
+    rows.reserve(last - first + 3);
+    if (first > 0) rows.push_back((box() | height(s.tops[first])).build());
+    for (std::size_t i = first; i < last; ++i) {
         ChatLine l = s.lines[i];
-        l.selected = l.selected || s.in_selection(static_cast<int>(i));
-        s.tops[i] = y;
+        l.selected = l.selected || (!s.char_mode() && s.in_selection(static_cast<int>(i)));
         const Rgb row_bg = l.selected ? L.pal.mark_bg() : L.pal.bg().fade(0.0f);
         if (l.day) {
-            y += lh;
             rows.push_back((h(text_owned("\u2500\u2500 " + l.text + " \u2500\u2500") | font(L.text_size) | monospace
                               | fg(L.pal.fg().fade(0.55f)))
                             | center | height(lh) | fill_width()).build());
         } else {
             const Split sp = split_tab(l.text);
-            y += lh * static_cast<float>(chat_rows(u, sp.right, right_w));
             std::vector<Node> cells;
             if (L.prefs.indent) {
                 const float left_w = std::max(indent - xtext_margin - stamp_w - space, 0.0f);
@@ -227,18 +449,34 @@ namespace detail {
                 std::string both = std::string{sp.left} + (sp.left.empty() ? "" : " ");
                 cells.push_back(chat_paragraph(u, both, l.selected, false));
             }
-            Node right = chat_paragraph(u, sp.right, l.selected, static_cast<int>(i) == s.hover_url_line);
+            Node right = chat_paragraph(u, sp.right, l.selected, static_cast<int>(i) == s.hover_url_line,
+                                        {url_id, static_cast<int>(i), &s.urls}, s.selected_cols(static_cast<int>(i)));
             right.style().layout.width = px(right_w);
             right.style().layout.grow = 0;
             if (l.selected) right.style().fill = solid_fill(L.pal.mark_bg());
+            if (const auto [c0, c1] = s.selected_cols(static_cast<int>(i)); c0 >= 0 && c1 > c0) {
+                // the highlight: one rectangle per wrapped row, in whole cells
+                const std::string plain = strip_irc(sp.right);
+                const std::vector<int> starts = wrap_starts(plain, static_cast<int>(right_w / std::max(space, 1.0f)));
+                const int n = utf8_len(plain);
+                std::vector<Node> layer;
+                for (std::size_t r = 0; r < starts.size(); ++r) {
+                    const int rs = starts[r], re = r + 1 < starts.size() ? starts[r + 1] : n;
+                    const int a = std::max(c0, rs), b = std::min(c1, re);
+                    if (b <= a) continue;
+                    layer.push_back((box() | size(static_cast<float>(b - a) * space, lh) | bg(L.pal.mark_bg())
+                                     | absolute(static_cast<float>(a - rs) * space, static_cast<float>(r) * lh)).build());
+                }
+                layer.push_back(std::move(right));
+                right = (z(std::move(layer)) | width(right_w)).build();
+            }
             cells.push_back(std::move(right));
-            rows.push_back((h_list(std::move(cells)) | align(Align::start) | fill_width() | min_size(0, lh)).build());
+            const float row_h = heights[i] - (marker_shown && static_cast<int>(i) == s.marker_after ? 1.0f : 0.0f);
+            rows.push_back((h_list(std::move(cells)) | align(Align::start) | fill_width() | min_size(0, row_h)).build());
         }
-        if (static_cast<int>(i) == s.marker_after && L.prefs.show_marker) {
-            rows.push_back(hline(L.pal[COL_MARKER]));
-            y += 1;
-        }
+        if (marker_shown && static_cast<int>(i) == s.marker_after) rows.push_back(hline(L.pal[COL_MARKER]));
     }
+    if (last < count) rows.push_back((box() | height(total - s.tops[last])).build());
 
     Node text_area = (v_list(std::move(rows)) | scroll(s.scroll) | fill_both() | clip).build();
     text_area.style().id = node_id(id);

@@ -11,6 +11,7 @@
 #include "main_window.hpp"
 
 #include <optional>
+#include <tuple>
 #include <vector>
 
 namespace ircpp::ui::nav {
@@ -174,6 +175,80 @@ inline void open_popup(MainWindowState& w, std::vector<MenuEntry> items, Vec2 at
         }
     }
     return std::nullopt;
+}
+
+/// Where the pointer can be, for hover tracking.
+enum class Area : std::uint8_t { menubar, menu, submenu, popup, popup_sub, popup_sub2 };
+
+/// The pointer entered row `i` of `area`. Menus follow the pointer the way
+/// GTK's do: sliding along the menu bar while a menu is open switches menus,
+/// resting on a submenu row opens it, resting on a plain row closes the
+/// submenu beside it. Returns whether anything changed.
+inline bool hover(MainWindowState& w, Area area, int i) {
+    const auto before = std::tuple{w.menu_open, w.menu_hover, w.sub_open, w.menu_sub_hover,
+                                   w.popup_hover, w.popup_sub, w.popup_sub_hover, w.popup_sub2};
+    const auto row = [](const std::vector<MenuEntry>& items, int k) -> const MenuEntry* {
+        return k >= 0 && k < static_cast<int>(items.size()) ? &items[static_cast<std::size_t>(k)] : nullptr;
+    };
+    const auto usable = [](const MenuEntry* e) { return e != nullptr && e->kind != MenuEntry::separator && e->sensitive; };
+    switch (area) {
+        case Area::menubar: {
+            const auto menus = main_menu(w.menu);
+            if (w.menu_open < 0 || i == w.menu_open || i < 0 || i >= static_cast<int>(menus.size())) break;
+            w.menu_open = i;
+            w.menu_hover = -1;
+            w.sub_open = -1;
+            w.menu_sub_hover = -1;
+            break;
+        }
+        case Area::menu: {
+            const auto menus = main_menu(w.menu);
+            if (w.menu_open < 0 || w.menu_open >= static_cast<int>(menus.size())) break;
+            const MenuEntry* e = row(menus[static_cast<std::size_t>(w.menu_open)].items, i);
+            w.menu_hover = usable(e) ? i : -1;
+            if (usable(e) && e->kind == MenuEntry::submenu) {
+                if (w.sub_open != i) { w.sub_open = i; w.menu_sub_hover = -1; }
+            } else {
+                w.sub_open = -1;
+                w.menu_sub_hover = -1;
+            }
+            break;
+        }
+        case Area::submenu: {
+            const auto menus = main_menu(w.menu);
+            if (w.menu_open < 0 || w.sub_open < 0) break;
+            const auto& items = menus[static_cast<std::size_t>(w.menu_open)].items;
+            const MenuEntry* parent = row(items, w.sub_open);
+            if (parent == nullptr) break;
+            w.menu_hover = w.sub_open;
+            w.menu_sub_hover = usable(row(parent->sub, i)) ? i : -1;
+            break;
+        }
+        case Area::popup: {
+            const MenuEntry* e = row(w.popup, i);
+            w.popup_hover = usable(e) ? i : -1;
+            if (usable(e) && e->kind == MenuEntry::submenu) {
+                if (w.popup_sub != i) { w.popup_sub = i; w.popup_sub_hover = -1; w.popup_sub2 = -1; }
+            } else {
+                w.popup_sub = -1;
+                w.popup_sub_hover = -1;
+                w.popup_sub2 = -1;
+            }
+            break;
+        }
+        case Area::popup_sub: {
+            const MenuEntry* parent = row(w.popup, w.popup_sub);
+            if (parent == nullptr) break;
+            w.popup_hover = w.popup_sub;
+            const MenuEntry* e = row(parent->sub, i);
+            w.popup_sub_hover = usable(e) ? i : -1;
+            w.popup_sub2 = usable(e) && e->kind == MenuEntry::submenu ? i : -1;
+            break;
+        }
+        case Area::popup_sub2: break;   // drawn from the frame's hover alone
+    }
+    return before != std::tuple{w.menu_open, w.menu_hover, w.sub_open, w.menu_sub_hover,
+                                w.popup_hover, w.popup_sub, w.popup_sub_hover, w.popup_sub2};
 }
 
 }  // namespace ircpp::ui::nav

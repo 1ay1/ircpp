@@ -13,6 +13,7 @@
 // which apply() carries out.
 
 #include "demo_network.hpp"
+#include "desktop.hpp"
 #include "model.hpp"
 #include "network_windows.hpp"
 #include "view_sync.hpp"
@@ -26,12 +27,15 @@
 
 #include <mayag/backend/tiled.hpp>
 
+#include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <format>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -94,7 +98,13 @@ struct ClientApp {
 
     /// Every message: handle it, then bring the view up to date.
     template <class M>
-    static Cmd update(Model& m, M x) { return settle(m, handle(m, std::move(x))); }
+    static Cmd update(Model& m, M x) {
+        // anything typed or pressed in the input box wakes the caret
+        if constexpr (std::is_same_v<M, msg::KeyDown> || std::is_same_v<M, msg::Typed> || std::is_same_v<M, msg::Pasted>
+                      || std::is_same_v<M, msg::InputPress> || std::is_same_v<M, msg::InputDrag>)
+            wake_caret(m);
+        return settle(m, handle(m, std::move(x)));
+    }
 
     // ── look ───────────────────────────────────────────────────────────
     static Look look_of(const Model& m) {
@@ -129,6 +139,7 @@ struct ClientApp {
     static Sub subscribe(const Model& m) {
         std::vector<Sub> subs;
         subs.push_back(Sub::every(1s, msg::Second{}));
+        if (m.blinking) subs.push_back(Sub::every(600ms, msg::Blink{}));
         for (const Conn& c : m.conns)
             subs.push_back(Sub::stream(std::format("link:{}:{}", std::to_underlying(c.server), c.generation),
                                        &link_body, c.server, c.generation, c.link));
@@ -143,17 +154,42 @@ struct ClientApp {
     static std::optional<Msg> on(const Model& m, const Clicked& c);
     static std::optional<Msg> on(const Model& m, const Pressed& p) {
         if (p.button != MouseButton::left) return std::nullopt;
+        if (const auto part = scroll_part(p.node, "chat-sb")) return msg::BarPress{msg::Bar::chat, *part, p.local.y};
+        if (const auto part = scroll_part(p.node, "ulist-sb")) return msg::BarPress{msg::Bar::users, *part, p.local.y};
+        if (const auto part = scroll_part(p.node, "tree-row-sb")) return msg::BarPress{msg::Bar::tree, *part, p.local.y};
+        if (p.node == node_id("input")) return msg::InputPress{p.local.x, p.count, p.mods.shift};
         if (const int i = which(p.node, "pane", 2); i >= 0) return msg::PaneGrab{i};
-        if (p.node == node_id("chat")) return msg::ChatPress{p.local.y + m.win.sess.chat.scroll.offset.y};
+        if (p.node == node_id("chat"))
+            return msg::ChatPress{p.local.x, p.local.y + std::clamp(m.win.sess.chat.scroll.offset.y, 0.0f, m.win.sess.chat.scroll.max_offset.y), p.count};
         return std::nullopt;
     }
     static std::optional<Msg> on(const Model& m, const Dragged& d) {
+        if (const auto part = scroll_part(d.node, "chat-sb")) return msg::BarDrag{msg::Bar::chat, *part, d.travel.y()};
+        if (const auto part = scroll_part(d.node, "ulist-sb")) return msg::BarDrag{msg::Bar::users, *part, d.travel.y()};
+        if (const auto part = scroll_part(d.node, "tree-row-sb")) return msg::BarDrag{msg::Bar::tree, *part, d.travel.y()};
+        if (d.node == node_id("input")) return msg::InputDrag{d.local.x};
         if (const int i = which(d.node, "pane", 2); i >= 0) return msg::PaneDrag{i, d.travel.x()};
-        if (d.node == node_id("chat")) return msg::ChatDrag{d.local.y + m.win.sess.chat.scroll.offset.y};
+        if (d.node == node_id("chat"))
+            return msg::ChatDrag{d.local.x, d.local.y + std::clamp(m.win.sess.chat.scroll.offset.y, 0.0f, m.win.sess.chat.scroll.max_offset.y)};
         return std::nullopt;
     }
+    /// The pointer over menus and links.
+    static std::optional<Msg> on(const Model& m, const Entered& e) {
+        if (const auto h = menu_area(m, e.node)) return msg::Hover{h->first, h->second};
+        if (const int k = which(e.node, "chat-url", static_cast<int>(m.win.sess.chat.urls.size())); k >= 0)
+            return msg::LinkHover{m.win.sess.chat.urls[static_cast<std::size_t>(k)].first};
+        return std::nullopt;
+    }
+    static std::optional<Msg> on(const Model& m, const Left& l) {
+        if (const auto h = menu_area(m, l.node)) return msg::Unhover{h->first, h->second};
+        if (which(l.node, "chat-url", static_cast<int>(m.win.sess.chat.urls.size())) >= 0) return msg::LinkHover{-1};
+        return std::nullopt;
+    }
+    static std::optional<Msg> on(const Model&, const FocusEvent& f) { return msg::WindowFocus{f.focused}; }
     static std::optional<Msg> on(const Model& m, const Scrolled& s) {
         if (s.node == node_id("chat")) return msg::ScrollChat{s.delta.y};
+        if (s.node == node_id("tree-row-area") || which(s.node, "tree-row", static_cast<int>(m.win.chans.size())) >= 0)
+            return msg::ScrollTree{s.delta.y};
         if (s.node == node_id("ulist-area") || which(s.node, "ulist", static_cast<int>(m.win.sess.users.size())) >= 0)
             return msg::ScrollUsers{s.delta.y};
         return std::nullopt;
@@ -180,6 +216,21 @@ private:
         for (int i = 0; i < n; ++i)
             if (node == node_id(id, static_cast<std::size_t>(i))) return i;
         return -1;
+    }
+    /// Which menu bar title or menu row a node is.
+    [[nodiscard]] static std::optional<std::pair<nav::Area, int>> menu_area(const Model& m, std::uint64_t node) {
+        const MainWindowState& w = m.win;
+        if (w.popup_at) {
+            if (const int i = which(node, "popup", static_cast<int>(w.popup.size())); i >= 0) return std::pair{nav::Area::popup, i};
+            if (const int i = which(node, "popup-sub", 64); i >= 0) return std::pair{nav::Area::popup_sub, i};
+            if (const int i = which(node, "popup-sub2", 64); i >= 0) return std::pair{nav::Area::popup_sub2, i};
+            return std::nullopt;
+        }
+        if (w.menu_open < 0) return std::nullopt;
+        if (const int i = which(node, "menubar", 16); i >= 0) return std::pair{nav::Area::menubar, i};
+        if (const int i = which(node, "menu", 64); i >= 0) return std::pair{nav::Area::menu, i};
+        if (const int i = which(node, "submenu", 64); i >= 0) return std::pair{nav::Area::submenu, i};
+        return std::nullopt;
     }
 
     static void link_body(mayag::Sink<Msg> out, std::stop_token stop, core::ServerId id, int gen,
@@ -208,7 +259,10 @@ private:
                     std::erase_if(m.conns, [&](const Conn& x) { return x.server == d.server; });
                 },
                 [&](core::fx::Focus& f) { focus(m, f.session); },
-                [&](core::fx::Notify&) {},
+                [&](core::fx::Notify& n) {
+                    // only while you're looking elsewhere: the line is already in front of you otherwise
+                    if (!m.window_focused && m.notifications) (void)desktop::notify(n.title, n.body);
+                },
                 [&](core::fx::Beep&) {},
             }, e);
         }
@@ -218,6 +272,10 @@ private:
     /// After every update: mirror the client into the view, retitle.
     static Cmd settle(Model& m, Cmd c) {
         sync(m.client, m.win, m.rows, m.synced);
+        if (m.win.current != m.shown_current) {
+            reveal_current(m);
+            m.shown_current = m.win.current;
+        }
         if (m.netlist_open) networks::refresh_list(m);
         if (m.editing) networks::refresh_editor(m);
         m.win.sess.throttle = 0;
@@ -298,6 +356,135 @@ private:
         nav::close_menus(m.win);
         return {};
     }
+    static Cmd handle(Model& m, msg::Hover h) {
+        (void)nav::hover(m.win, h.area, h.i);
+        return {};
+    }
+    static Cmd handle(Model& m, msg::Unhover h) {
+        // leaving a plain row unlights it; a row whose submenu is open stays lit
+        MainWindowState& w = m.win;
+        switch (h.area) {
+            case nav::Area::menu:      if (w.menu_hover == h.i && w.sub_open != h.i) w.menu_hover = -1; break;
+            case nav::Area::submenu:   if (w.menu_sub_hover == h.i) w.menu_sub_hover = -1; break;
+            case nav::Area::popup:     if (w.popup_hover == h.i && w.popup_sub != h.i) w.popup_hover = -1; break;
+            case nav::Area::popup_sub: if (w.popup_sub_hover == h.i && w.popup_sub2 != h.i) w.popup_sub_hover = -1; break;
+            default: break;
+        }
+        return {};
+    }
+
+    // ── the pointer elsewhere ──────────────────────────────────────────
+    static ScrollState& bar_state(Model& m, msg::Bar b) {
+        return b == msg::Bar::chat ? m.win.sess.chat.scroll : b == msg::Bar::tree ? m.win.tree_scroll : m.win.sess.user_scroll;
+    }
+    static float bar_line(const Model& m, msg::Bar b) {
+        const Look L = look_of(m);
+        return b == msg::Bar::chat ? 3 * (std::round(L.text_size * 1.15f) + 1) : 3 * list_row(m);
+    }
+    static float list_row(const Model& m) {
+        const Look L = look_of(m);
+        return std::round(L.list_font() * 1.25f) + (L.prefs.compact ? 3.0f : 7.0f);
+    }
+    static Cmd handle(Model& m, msg::ScrollTree s) {
+        m.win.tree_scroll.scroll_by({0, s.dy});
+        return {};
+    }
+    /// Scroll the tree so the current row shows (after a keyboard switch).
+    static void reveal_current(Model& m) {
+        const auto vis = visible_tree_rows(m.win.chans);
+        const auto it = std::ranges::find(vis, m.win.current);
+        if (it == vis.end()) return;
+        ScrollState& s = m.win.tree_scroll;
+        const float h = list_row(m), y = static_cast<float>(it - vis.begin()) * h;
+        if (s.viewport.y <= 0) return;
+        if (y < s.offset.y) s.offset.y = y;
+        else if (y + h > s.offset.y + s.viewport.y) s.offset.y = y + h - s.viewport.y;
+    }
+    static Cmd handle(Model& m, msg::BarPress b) {
+        ScrollState& s = bar_state(m, b.bar);
+        scrollbar_press(look_of(m), s, b.part, b.y, bar_line(m, b.bar));
+        if (b.bar == msg::Bar::chat && s.at_bottom()) m.win.sess.chat.new_lines = 0;
+        return {};
+    }
+    static Cmd handle(Model& m, msg::BarDrag b) {
+        ScrollState& s = bar_state(m, b.bar);
+        scrollbar_drag(look_of(m), s, b.part, b.travel);
+        if (b.bar == msg::Bar::chat && s.at_bottom()) m.win.sess.chat.new_lines = 0;
+        return {};
+    }
+    static Cmd handle(Model& m, msg::InputPress p) {
+        nav::close_popup(m.win);
+        nav::close_menus(m.win);
+        m.win.sess.input.focused = true;
+        edit::press(m.win.sess.input, p.x, p.count, p.extend);
+        return {};
+    }
+    static Cmd handle(Model& m, msg::InputDrag d) {
+        edit::drag(m.win.sess.input, d.x);
+        return {};
+    }
+    static void wake_caret(Model& m) {
+        m.win.sess.input.caret_on = true;
+        m.blinking = true;
+        m.blink_ticks = 16;   // ~10 s, as GTK stops blinking after a while
+    }
+    static Cmd handle(Model& m, msg::Blink) {
+        if (!m.window_focused || --m.blink_ticks <= 0) {
+            m.blinking = false;
+            m.win.sess.input.caret_on = true;
+            return {};
+        }
+        m.win.sess.input.caret_on = !m.win.sess.input.caret_on;
+        return {};
+    }
+    static Cmd handle(Model& m, msg::WindowFocus f) {
+        m.window_focused = f.focused;
+        m.win.sess.input.focused = f.focused;
+        if (f.focused) wake_caret(m);
+        return {};
+    }
+    static Cmd handle(Model& m, msg::LinkHover h) {
+        m.win.sess.chat.hover_url_line = h.line;
+        return {};
+    }
+    static Cmd handle(Model& m, msg::OpenLink o) {
+        const auto& urls = m.win.sess.chat.urls;
+        if (o.k < 0 || o.k >= static_cast<int>(urls.size())) return {};
+        return open_link(m, urls[static_cast<std::size_t>(o.k)].second);
+    }
+    static Cmd open_link(Model& m, const std::string& url) {
+        if (url.starts_with("irc://") || url.starts_with("ircs://")) {
+            // irc[s]://host[:port][/channel]
+            const bool tls = url.starts_with("ircs://");
+            std::string_view rest = std::string_view{url}.substr(tls ? 7 : 6);
+            const auto slash = rest.find('/');
+            std::string_view hostport = rest.substr(0, slash);
+            std::string chan = slash == std::string_view::npos ? "" : std::string{rest.substr(slash + 1)};
+            core::NetworkConfig cfg = core::with_identity(core::NetworkConfig{}, m.user);
+            cfg.tls = tls;
+            cfg.port = tls ? 6697 : 6667;
+            if (const auto colon = hostport.find(':'); colon != std::string_view::npos) {
+                std::uint16_t port = 0;
+                const auto p = hostport.substr(colon + 1);
+                if (std::from_chars(p.data(), p.data() + p.size(), port).ec == std::errc{} && port > 0) cfg.port = port;
+                hostport = hostport.substr(0, colon);
+            }
+            if (hostport.empty()) return {};
+            cfg.host = cfg.name = std::string{hostport};
+            if (!chan.empty()) cfg.autojoin.push_back(chan.starts_with('#') ? chan : "#" + chan);
+            return connect_to(m, std::move(cfg));
+        }
+        (void)desktop::open_url(url);
+        return {};
+    }
+    static Cmd handle(Model& m, msg::LinkMenu l) {
+        const auto& urls = m.win.sess.chat.urls;
+        if (l.k < 0 || l.k >= static_cast<int>(urls.size())) return {};
+        m.popup_url = urls[static_cast<std::size_t>(l.k)].second;
+        nav::open_popup(m.win, url_menu(m.popup_url, {}), l.at);
+        m.popup_for = Model::PopupFor::link;
+        return {};
+    }
 
     static Cmd handle(Model& m, msg::NickMenu n) {
         const auto& users = m.win.sess.users;
@@ -315,6 +502,7 @@ private:
                     if (const core::Server* srv = m.client.server(s->server)) info.server = srv->name;
                 }
         nav::open_popup(m.win, nick_menu(info), n.at);
+        m.popup_for = Model::PopupFor::nick;
         return {};
     }
     static Cmd handle(Model& m, msg::TabMenu t) {
@@ -324,10 +512,18 @@ private:
         const TabKind kind = s->kind == core::Kind::server ? TabKind::server
                            : s->kind == core::Kind::query  ? TabKind::dialog : TabKind::channel;
         nav::open_popup(m.win, tab_menu(m.win.chans[static_cast<std::size_t>(t.row)].name, kind), t.at);
+        m.popup_for = Model::PopupFor::tab;
         return {};
     }
     static Cmd handle(Model& m, msg::ChatMenu c) {
-        nav::open_popup(m.win, text_menu(m.win.menu, m.win.sess.chat.sel_end >= 0), c.at);
+        nav::open_popup(m.win, text_menu(m.win.menu, m.win.sess.chat.has_selection()), c.at);
+        m.popup_for = Model::PopupFor::chat;
+        return {};
+    }
+    static Cmd handle(Model& m, msg::InputMenu c) {
+        m.win.sess.input.focused = true;
+        nav::open_popup(m.win, input_menu(m.win.sess.input.has_selection()), c.at);
+        m.popup_for = Model::PopupFor::input;
         return {};
     }
 
@@ -371,6 +567,29 @@ private:
         const core::SessionId here = m.client.focused();
         const std::string& n = m.popup_nick;
         const auto run = [&](std::string line) { return apply(m, m.client.input(here, line, now())); };
+        if (m.popup_for == Model::PopupFor::input) {
+            InputState& in = m.win.sess.input;
+            if (l == "Cut" || l == "Copy") {
+                std::string t = edit::selected_text(in);
+                if (l == "Cut") { edit::cut_selection(in); after_edit(m); }
+                return t.empty() ? Cmd{} : Cmd{WriteClipboard{std::move(t)}};
+            }
+            if (l == "Paste") return Cmd{ReadClipboard<Msg>{[](std::string s) -> Msg { return msg::Pasted{std::move(s)}; }}};
+            if (l == "Delete") { edit::cut_selection(in); after_edit(m); return {}; }
+            if (l == "Select All") { edit::select_all(in); return {}; }
+            if (l == "Bold" || l == "Underline" || l == "Italic" || l == "Strikethrough" || l == "Normal") {
+                edit::insert(in, l == "Bold" ? "\x02" : l == "Underline" ? "\x1f" : l == "Italic" ? "\x1d" : l == "Strikethrough" ? "\x1e" : "\x0f");
+                after_edit(m);
+                return {};
+            }
+            if (e.swatch >= 0) { edit::insert(in, std::format("\x03{:02}", e.swatch)); after_edit(m); return {}; }
+            return {};
+        }
+        if (m.popup_for == Model::PopupFor::link) {
+            if (l == "Open Link in Browser" || l == "Connect") return open_link(m, m.popup_url);
+            if (l == "Copy Selected Link") return Cmd{WriteClipboard{m.popup_url}};
+            return {};
+        }
         if (l == "Open Dialog Window") return run("/query " + n);
         if (l == "User Info (WhoIs)") return run("/whois " + n);
         if (l == "Give Ops") return run("/op " + n);
@@ -391,16 +610,8 @@ private:
     }
 
     static Cmd copy(Model& m) {
-        const ChatState& ch = m.win.sess.chat;
-        if (ch.sel_anchor < 0) return {};
-        const int a = std::min(ch.sel_anchor, ch.sel_end < 0 ? ch.sel_anchor : ch.sel_end);
-        const int b = std::max(ch.sel_anchor, ch.sel_end < 0 ? ch.sel_anchor : ch.sel_end);
-        std::string out;
-        for (int i = a; i <= b && i < static_cast<int>(ch.lines.size()); ++i) {
-            const ChatLine& l = ch.lines[static_cast<std::size_t>(i)];
-            const Split sp = split_tab(l.text);
-            out += l.stamp + strip_irc(sp.left) + (sp.left.empty() ? "" : " ") + strip_irc(sp.right) + "\n";
-        }
+        std::string out = selected_chat_text(m.win.sess.chat);
+        if (out.empty()) return {};
         return Cmd{WriteClipboard{std::move(out)}};
     }
 
@@ -525,14 +736,20 @@ private:
         return {};
     }
     static Cmd handle(Model& m, msg::ChatPress p) {
-        ChatState& ch = m.win.sess.chat;
-        ch.sel_anchor = ch.line_at(p.y);
-        ch.sel_end = -1;
+        nav::close_popup(m.win);
+        nav::close_menus(m.win);
+        chat_select::press(m.win.sess.chat, p.x, p.y, p.count);
         return {};
     }
     static Cmd handle(Model& m, msg::ChatDrag d) {
         ChatState& ch = m.win.sess.chat;
-        if (ch.sel_anchor >= 0) ch.sel_end = ch.line_at(d.y);
+        // past the top or bottom edge, the view scrolls along with the pointer
+        ScrollState& sc = ch.scroll;
+        sc.offset.y = std::clamp(sc.offset.y, 0.0f, sc.max_offset.y);
+        const float view_y = d.y - sc.offset.y;
+        if (view_y < 0) sc.scroll_by({0, std::min(-view_y, 40.0f)});
+        else if (sc.viewport.y > 0 && view_y > sc.viewport.y) sc.scroll_by({0, -std::min(view_y - sc.viewport.y, 40.0f)});
+        chat_select::drag(ch, d.x, d.y);
         return {};
     }
     static Cmd handle(Model& m, msg::PickUser p) {
@@ -772,6 +989,8 @@ std::optional<Msg> ClientApp::on(const Model& m, const Clicked& c) {
     const int nrows = static_cast<int>(w.chans.size());
     const int nusers = static_cast<int>(w.sess.users.size());
     if (c.button == MouseButton::right) {
+        if (const int k = which(c.node, "chat-url", static_cast<int>(w.sess.chat.urls.size())); k >= 0) return msg::LinkMenu{k, g_pointer};
+        if (c.node == node_id("input")) return msg::InputMenu{g_pointer};
         if (const int i = which(c.node, "ulist", nusers); i >= 0) return msg::NickMenu{i, g_pointer};
         if (const int i = which(c.node, "tree-row", nrows); i >= 0) return msg::TabMenu{i, g_pointer};
         if (const int i = which(c.node, "tab", nrows); i >= 0) return msg::TabMenu{i, g_pointer};
@@ -796,6 +1015,7 @@ std::optional<Msg> ClientApp::on(const Model& m, const Clicked& c) {
     if (const int i = which(c.node, "ulist", nusers); i >= 0) return msg::PickUser{i, c.count >= 2};
     if (const int i = which(c.node, "ulbtn", static_cast<int>(w.ulist_buttons.size())); i >= 0) return msg::UserButton{i};
     if (c.node == node_id("chat", 1)) return msg::JumpBottom{};
+    if (const int k = which(c.node, "chat-url", static_cast<int>(w.sess.chat.urls.size())); k >= 0) return msg::OpenLink{k};
     // the Network List window
     if (const int i = which(c.node, "nl-net", static_cast<int>(m.netlist.networks.size())); i >= 0) return msg::NetPick{i, c.count >= 2};
     if (const int i = which(c.node, "nl-user", 4); i >= 0) return msg::FocusField{static_cast<Field>(static_cast<int>(Field::nick1) + i)};
@@ -891,8 +1111,12 @@ ClientApp::Cmd ClientApp::handle(Model& m, msg::KeyDown k) {
         case Key::end: edit::move(in, edit::Move::end, k.mods.shift); return {};
         case Key::up: m.history.step(in, -1); after_edit(m); return {};
         case Key::down: m.history.step(in, 1); after_edit(m); return {};
-        case Key::page_up: return handle(m, msg::ScrollChat{300});
-        case Key::page_down: return handle(m, msg::ScrollChat{-300});
+        case Key::page_up: case Key::page_down: {
+            // a page, less a line so the reader keeps their place
+            const ScrollState& sc = m.win.sess.chat.scroll;
+            const float page = std::max(sc.viewport.y - std::round(look_of(m).text_size * 1.15f) - 1, 40.0f);
+            return handle(m, msg::ScrollChat{k.key == Key::page_up ? page : -page});
+        }
         case Key::escape:
             if (in.has_selection()) in.sel_anchor = -1;
             return {};
@@ -978,7 +1202,66 @@ int self_check(AppConfig cfg) {
 
         app.press_key(Key::f10, Mods{});
         ok(M().win.menu_open == 0, "F10 opens the first menu");
+        app.window().move_to(app.center_of(node_id("menubar", 1)));
+        app.tick();
+        ok(M().win.menu_open == 1, "sliding along the menu bar switches menus");
+        {
+            const auto items = main_menu(M().win.menu)[1].items;
+            int sub = -1;
+            for (int i = 0; i < static_cast<int>(items.size()) && sub < 0; ++i)
+                if (items[static_cast<std::size_t>(i)].kind == MenuEntry::submenu) sub = i;
+            app.window().move_to(app.center_of(node_id("menu", static_cast<std::size_t>(sub))));
+            app.tick();
+            ok(sub >= 0 && M().win.sub_open == sub, "resting on a submenu row opens it");
+        }
         app.press_key(Key::escape, Mods{});
+        ok(M().win.menu_open < 0, "Escape closes the menus");
+
+        // a long scrollback, then the scrollbar
+        for (int i = 0; i < 80; ++i) {
+            app.type(std::format("/echo line {}", i));
+            app.press_key(Key::enter, Mods{});
+        }
+        app.tick();
+        ok(M().win.sess.chat.scroll.scrollable_y(), "the chat scrolls");
+        app.click(node_id("chat-sb", 1));
+        ok(!M().win.sess.chat.scroll.at_bottom(), "the up stepper scrolls up");
+        if (const auto r = app.host().node_rect(node_id("chat-sb", 0))) {
+            app.window().press(r->center());
+            app.tick();
+            app.window().move_to(r->center() + Vec2{0, 2000});
+            app.tick();
+            app.window().release(r->center() + Vec2{0, 2000});
+            app.tick();
+        }
+        ok(M().win.sess.chat.scroll.at_bottom(), "dragging the slider down reaches the bottom");
+
+        // the input box, with the pointer
+        app.type("hello world");
+        if (const auto r = app.host().node_rect(node_id("input"))) {
+            app.window().click({r->left() + 7, r->center().y});
+            app.tick();
+            ok(M().win.sess.input.caret_at() == 0, "a click at the left puts the caret first");
+            app.window().double_click({r->left() + 6 + 2.5f * (M().win.sess.input.xs.size() > 1 ? M().win.sess.input.xs[1] : 8.0f), r->center().y});
+            app.tick();
+            ok(edit::selected_text(M().win.sess.input) == "hello", "a double click selects the word");
+        }
+        app.press_key(Key::u, Mods{.ctrl = true});
+
+        // selecting part of a line in the chat
+        if (const auto r = app.host().node_rect(node_id("chat"))) {
+            const ChatState& ch = M().win.sess.chat;
+            const float y = r->top() + r->height() - ch.line_h * 1.5f;
+            const float x0 = r->left() + ch.text_x + ch.cell_w * 0.4f;
+            app.window().press({x0, y});
+            app.tick();
+            app.window().move_to({x0 + ch.cell_w * 4, y});
+            app.tick();
+            app.window().release({x0 + ch.cell_w * 4, y});
+            app.tick();
+            const std::string got = selected_chat_text(M().win.sess.chat);
+            ok(M().win.sess.chat.char_mode() && got.size() == 4, "a drag on the text selects characters");
+        }
 
         app.press_key(Key::page_down, Mods{.ctrl = true});
         ok(M().win.current == 2, "Ctrl+PgDn goes to the next session");

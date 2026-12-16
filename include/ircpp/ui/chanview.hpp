@@ -87,8 +87,10 @@ struct ChanItem {
 }
 
 /// The channel tree. Rows: id_of(id, item index); expanders: id_of(id_exp, item index).
+/// With `sc` (in the model) the rows scroll: the area is id_of(id + "-area"),
+/// its scrollbar id_of(id + "-sb").
 [[nodiscard]] inline Node chan_tree(const Ui& u, std::string_view id, std::string_view id_exp,
-                                    const std::vector<ChanItem>& items, int current) {
+                                    const std::vector<ChanItem>& items, int current, const ScrollState* sc = nullptr) {
     const Look& L = u.L;
     const float row_h = u.list_row();
     const float top = L.prefs.compact ? 2.0f : 4.0f, bottom = L.prefs.compact ? 1.0f : 3.0f;
@@ -117,14 +119,25 @@ struct ChanItem {
             cells.push_back(gap_box(16, 1));
         }
         if (L.prefs.tab_icons) cells.push_back((node(tree_icon(icon_of(c.kind), L.dark)) | margin(0, 4, 0, 2)).build());
-        cells.push_back((text_owned(chan_label(L, c)) | font(L.list_font()) | monospace | fg(ink) | clip_text | grow(1, 1)).build());
+        cells.push_back((text_owned(chan_label(L, c)) | font(L.list_font()) | monospace | fg(ink) | ellipsis | grow(1, 1)
+                         | min_size(0, 0)).build());
         auto row = h_list(std::move(cells)) | align(Align::center) | pad(top, 4, bottom, 2) | height(row_h) | clip
                  | fill_width() | bg(sel ? L.list_sel_bg() : hov ? L.list_fg().fade(0.06f) : L.list_bg().fade(0.0f));
         Node r = Node(std::move(row));
         r.style().id = node_id(id, static_cast<std::size_t>(i));
         rows.push_back(std::move(r));
     }
-    return (v_list(std::move(rows)) | fill_both() | bg(L.list_bg())).build();
+    if (sc == nullptr) return (v_list(std::move(rows)) | fill_both() | bg(L.list_bg())).build();
+    Node body = (v_list(std::move(rows)) | scroll(*sc) | grow(1, 1) | min_size(0, 0) | clip).build();
+    body.style().id = node_id(std::string{id} + "-area");
+    std::vector<Node> area;
+    area.push_back(std::move(body));
+    if (sc->scrollable_y()) {
+        if (L.overlay_scrollbars) area.push_back(vscroll_indicator(u, *sc, L.list_fg()));
+        else area.push_back(vscrollbar(u, *sc, L.ui.fg, L.ui.bg, std::string{id} + "-sb"));
+    }
+    if (L.overlay_scrollbars) return (z(std::move(area)) | fill_both() | bg(L.list_bg())).build();
+    return (h_list(std::move(area)) | align(Align::stretch) | fill_both() | bg(L.list_bg())).build();
 }
 
 /// One tab: a toggle button.

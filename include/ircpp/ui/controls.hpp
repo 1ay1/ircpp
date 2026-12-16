@@ -64,7 +64,7 @@ struct ButtonOpts {
 
 [[nodiscard]] inline Node button_face(const Ui& u, Node content, bool hov, bool down, const ButtonOpts& o) {
     const float mh = o.min_height < 0 ? u.L.skin->control_h : o.min_height + 2 * o.pad_y + 2;
-    Node n = (node(std::move(content)) | center | pad(o.pad_y, o.pad_x) | min_size(o.min_width, mh)
+    Node n = (h(std::move(content)) | center | pad(o.pad_y, o.pad_x) | min_size(o.min_width, mh)
               | radius(u.L.skin->radius)).build();
     if (o.flat && !hov && !down && !o.checked) return n;
     return paint::button(u.L, std::move(n), paint::state_of(o.sensitive, hov, down || o.checked),
@@ -124,6 +124,8 @@ struct EntryOpts {
     int   caret     = -1;      ///< caret after this many bytes; -1: the end
     int   sel_from  = -1;      ///< a selection [sel_from, sel_to) in bytes
     int   sel_to    = -1;
+    float shift     = 0;       ///< the text scrolled this far left, so the caret stays in view
+    bool  caret_on  = true;    ///< the blinking caret's phase
     /// misspelled words [from, to) in bytes: COL_SPELL's wavy underline
     std::vector<std::pair<int, int>> misspelled{};
 };
@@ -183,13 +185,15 @@ namespace detail {
             return (z(node(std::move(tn)), node(detail::squiggle(w, L.pal[COL_SPELL])) | absolute(0, std::round(fs * 1.2f)))).build();
         };
         for (std::size_t k = 0; k + 1 < cuts.size(); ++k) {
-            if (focus && cuts[k] == at && s1 == s0) kids.push_back((box() | size(1, fs + 2) | bg(ink)).build());   // the caret
+            if (focus && cuts[k] == at && s1 == s0) kids.push_back((box() | size(1, fs + 2) | bg(o.caret_on ? ink : ink.fade(0.0f))).build());   // the caret
             kids.push_back(run(cuts[k], cuts[k + 1]));
         }
-        if (focus && at == n && s1 == s0) kids.push_back((box() | size(1, fs + 2) | bg(ink)).build());
+        if (focus && at == n && s1 == s0) kids.push_back((box() | size(1, fs + 2) | bg(o.caret_on ? ink : ink.fade(0.0f))).build());
     }
     std::vector<Node> row;
-    row.push_back((h_list(std::move(kids)) | align(Align::center) | grow() | clip).build());
+    Node line = (h_list(std::move(kids)) | align(Align::center)).build();
+    if (o.shift > 0) line.style().layout.margin.left = -o.shift;
+    row.push_back((h(node(std::move(line))) | align(Align::center) | grow() | min_size(0, 0) | clip).build());
     if (o.error) row.push_back(error_icon(14));
     Node n = (h_list(std::move(row), 4) | align(Align::center) | pad(0, 5)
               | min_size(0, is_input ? 24.0f : L.skin->control_h - (L.gtk2() ? 0.0f : 1.0f))
@@ -371,6 +375,84 @@ namespace detail {
 
 // ── scrollbar, meter ────────────────────────────────────────────────────
 
+/// Where a vertical scrollbar's parts are, in px from the top of its trough
+/// node (GTK2: between the steppers; flat: the whole bar). Painting and the
+/// pointer both use it, so a press lands on what was drawn.
+struct ScrollbarGeom {
+    float track_y = 0, track_len = 0;   ///< where the slider can travel
+    float thumb_y = 0, thumb_len = 0;   ///< the slider, in trough px
+};
+
+[[nodiscard]] inline ScrollbarGeom scrollbar_geom(const Look& L, const ScrollState& s) {
+    ScrollbarGeom g;
+    if (L.gtk2()) {
+        const float w = L.skin->scrollbar_w;
+        g.track_y = 0;
+        g.track_len = std::max(s.viewport.y - 2 * w, 0.0f);
+        g.thumb_len = g.track_len;
+        if (s.scrollable_y() && s.viewport.y > 0) {
+            g.thumb_len = std::min(std::max(g.track_len * s.visible_fraction().y, 21.0f), g.track_len);
+            g.thumb_y = (g.track_len - g.thumb_len) * s.progress().y;
+        }
+        return g;
+    }
+    g.track_y = 3;
+    g.track_len = std::max(s.viewport.y - 6.0f, 0.0f);
+    g.thumb_len = g.track_len;
+    g.thumb_y = 3;
+    if (s.scrollable_y() && s.viewport.y > 0) {
+        g.thumb_len = std::min(std::max(g.track_len * s.visible_fraction().y, 20.0f), g.track_len);
+        g.thumb_y = 3 + (g.track_len - g.thumb_len) * s.progress().y;
+    }
+    return g;
+}
+
+/// The parts of a scrollbar the pointer can press.
+enum class ScrollPart : std::uint8_t { thumb, trough, up, down };
+
+/// Which part of the scrollbar `id` a node is (nullopt: none of it).
+[[nodiscard]] inline std::optional<ScrollPart> scroll_part(std::uint64_t node, std::string_view id) {
+    if (node == node_id(id)) return ScrollPart::trough;
+    if (node == node_id(id, 0)) return ScrollPart::thumb;
+    if (node == node_id(id, 1)) return ScrollPart::up;
+    if (node == node_id(id, 2)) return ScrollPart::down;
+    return std::nullopt;
+}
+
+/// A press on a scrollbar: a stepper moves a line, the trough a page toward
+/// the pointer (GTK2) or the slider jumps there (flat bars, as GTK3 warps),
+/// and the slider is grabbed where it is. `local_y`: from the pressed node.
+inline void scrollbar_press(const Look& L, ScrollState& s, ScrollPart part, float local_y, float line) {
+    s.offset.y = std::clamp(s.offset.y, 0.0f, s.max_offset.y);   // "stuck to the bottom" is a huge offset
+    const ScrollbarGeom g = scrollbar_geom(L, s);
+    switch (part) {
+        case ScrollPart::up:   s.scroll_by({0, line}); break;
+        case ScrollPart::down: s.scroll_by({0, -line}); break;
+        case ScrollPart::trough: {
+            const float page = std::max(s.viewport.y - line, line);
+            if (L.gtk2()) {
+                if (local_y < g.thumb_y) s.scroll_by({0, page});
+                else if (local_y > g.thumb_y + g.thumb_len) s.scroll_by({0, -page});
+            } else if (const float span = g.track_len - g.thumb_len; span > 0) {
+                const float at = std::clamp((local_y - g.track_y - g.thumb_len / 2) / span, 0.0f, 1.0f);
+                s.scroll_to({s.offset.x, at * s.max_offset.y});
+            }
+            break;
+        }
+        case ScrollPart::thumb: break;
+    }
+    s.grab_offset = s.offset;
+}
+
+/// The pointer, holding the slider, has come `travel_y` px since the press.
+inline void scrollbar_drag(const Look& L, ScrollState& s, ScrollPart part, float travel_y) {
+    if (part != ScrollPart::thumb && (part != ScrollPart::trough || L.gtk2())) return;
+    const ScrollbarGeom g = scrollbar_geom(L, s);
+    const float span = g.track_len - g.thumb_len;
+    if (span <= 0 || s.max_offset.y <= 0) return;
+    s.scroll_to({s.offset.x, s.grab_offset.y + travel_y * (s.max_offset.y / span)});
+}
+
 namespace detail {
 /// GTK2's scrollbar: stepper buttons at both ends, a sunken trough, and a
 /// bevelled slider (tinted with the accent when the skin colorizes it)
@@ -378,46 +460,44 @@ namespace detail {
 [[nodiscard]] inline Node gtk2_vscrollbar(const Ui& u, const ScrollState& s, std::string_view id) {
     const Look& L = u.L;
     const float w = L.skin->scrollbar_w;
-    const float track = std::max(s.viewport.y - 2 * w, 0.0f);
-    float len = track, y = 0;
-    if (s.scrollable_y() && s.viewport.y > 0) {
-        len = std::max(track * s.visible_fraction().y, 21.0f);
-        y = (track - len) * s.progress().y;
-    }
-    const bool hov = !id.empty() && (u.hov(id, 0) || u.prs(id, 0));
+    const ScrollbarGeom g = scrollbar_geom(L, s);
+    const float len = g.thumb_len, y = g.thumb_y;
+    const bool live = s.scrollable_y();
+    const bool hov = !id.empty() && live && (u.hov(id, 0) || u.prs(id, 0));
     const Rgb tint = L.skin->colorize_scrollbar ? L.ui.selected_bg : L.ui.bg;
-    const Rgb fill = hov ? shade(tint, 1.08f) : tint;
-    const Rgb e = L.skin->colorize_scrollbar ? shade(tint, 0.6f) : paint::edge(L);
+    const Rgb fill = !live ? L.ui.bg : u.prs(id, 0) ? shade(tint, 0.95f) : hov ? shade(tint, 1.08f) : tint;
+    const Rgb e = L.skin->colorize_scrollbar && live ? shade(tint, 0.6f) : paint::edge(L, live);
     std::vector<Node> grips;
-    for (int g = 0; g < 3; ++g)
+    for (int k = 0; k < 3; ++k)
         grips.push_back((v(box() | size(7, 1) | bg(shade(fill, 0.75f)), box() | size(7, 1) | bg(shade(fill, 1.2f)))).build());
     Node slider = (v_list(std::move(grips), 1) | center | size(w, len) | radius(L.skin->radius)
                    | linear_gradient(shade(fill, 1.08f), shade(fill, 0.94f), {0, 0}, {1, 0}) | border(1, e)
                    | inner_shadow(0, colors::white.fade(0.35f), {1, 1}) | absolute(0, y)).build();
     if (!id.empty()) slider.style().id = node_id(id, 0);
-    const auto stepper = [&](char dir) {
-        return paint::button(L, (h(node(paint::arrow(L, dir, L.ui.fg, 10))) | center | size(w, w)).build(), paint::State::normal);
+    const auto stepper = [&](char dir, std::size_t part, bool sensitive) {
+        const bool sh = sensitive && !id.empty() && u.hov(id, part), sp = sensitive && !id.empty() && u.prs(id, part);
+        Node b = paint::button(L, (h(node(paint::arrow(L, dir, sensitive ? L.ui.fg : L.ui.dim, 10))) | center | size(w, w)).build(),
+                               paint::state_of(sensitive, sh, sp));
+        if (!id.empty()) b.style().id = node_id(id, part);
+        return b;
     };
     Node trough = (z(box() | size(pct(100), pct(100)) | bg(L.shade(0.88f)) | border(1, L.shade(0.7f)), std::move(slider))
                    | width(w) | grow(1, 1) | min_size(0, 0)).build();
     if (!id.empty()) trough.style().id = node_id(id);
-    return (v(node(stepper('u')), node(std::move(trough)), node(stepper('d'))) | width(w) | fill_height()).build();
+    return (v(node(stepper('u', 1, live && !s.at_top())), node(std::move(trough)), node(stepper('d', 2, live && !s.at_bottom())))
+            | width(w) | fill_height()).build();
 }
 }  // namespace detail
 
 /// A classic scrollbar (gtk-overlay-scrolling off): GTK2's stepper bar, or
 /// a 14px trough with an 8px grey slider. The slider is id_of(id, 0), the
-/// trough id_of(id).
+/// trough id_of(id), GTK2's steppers id_of(id, 1) and id_of(id, 2).
 [[nodiscard]] inline Node vscrollbar(const Ui& u, const ScrollState& s, Rgb ink, Rgb trough_bg, std::string_view id = {}) {
     if (u.L.gtk2()) return detail::gtk2_vscrollbar(u, s, id);
-    const float track = std::max(s.viewport.y - 6.0f, 0.0f);
-    float len = track, y = 3;
-    if (s.scrollable_y() && s.viewport.y > 0) {
-        len = std::max(track * s.visible_fraction().y, 20.0f);
-        y = 3 + (track - len) * s.progress().y;
-    }
-    const bool hov = !id.empty() && (u.hov(id, 0) || u.prs(id, 0));
-    Node slider = (box() | size(8, len) | radius(4) | bg(ink.fade(hov ? 0.7f : 0.5f)) | absolute(3, y)).build();
+    const ScrollbarGeom g = scrollbar_geom(u.L, s);
+    const bool hov = !id.empty() && (u.hov(id, 0) || u.prs(id, 0) || u.hov(id));
+    Node slider = (box() | size(8, g.thumb_len) | radius(4) | bg(ink.fade(u.prs(id, 0) ? 0.8f : hov ? 0.65f : 0.45f))
+                   | absolute(3, g.thumb_y)).build();
     if (!id.empty()) slider.style().id = node_id(id, 0);
     Node bar = (z(box() | width(14) | fill_height() | bg(trough_bg) | border(1, ink.fade(0.08f)), std::move(slider))
                 | width(14) | fill_height()).build();

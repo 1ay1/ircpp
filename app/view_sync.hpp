@@ -156,7 +156,7 @@ inline void sync(const core::Client& c, ui::MainWindowState& w, Rows& rows, View
     const bool rebuild = vs.shown != s->id || s->first_line > vs.upto || s->line_count() < vs.upto;
     if (rebuild) {
         chat.lines.clear();
-        chat.sel_anchor = chat.sel_end = -1;
+        ui::chat_select::clear(chat);
         chat.new_lines = 0;
         chat.scroll.offset.y = 1.0e9f;   // stuck to the bottom
         vs.shown = s->id;

@@ -89,7 +89,7 @@ struct User {
     area.push_back(std::move(body));
     if (sc->scrollable_y()) {
         if (L.overlay_scrollbars) area.push_back(vscroll_indicator(u, *sc, L.list_fg()));
-        else area.push_back(vscrollbar(u, *sc, L.ui.fg, L.ui.bg));
+        else area.push_back(vscrollbar(u, *sc, L.ui.fg, L.ui.bg, std::string{id} + "-sb"));
     }
     if (L.overlay_scrollbars) return (z(std::move(area)) | fill_both() | bg(L.list_bg())).build();
     return (h_list(std::move(area)) | align(Align::stretch) | fill_both() | bg(L.list_bg())).build();

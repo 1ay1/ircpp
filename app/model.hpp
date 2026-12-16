@@ -12,6 +12,7 @@
 #include <ircpp/core/settings.hpp>
 #include <ircpp/net/link.hpp>
 #include <ircpp/ui.hpp>
+#include <ircpp/ui/menu_nav.hpp>
 
 #include <cstdint>
 #include <filesystem>
@@ -56,8 +57,8 @@ struct ScrollUsers{ float dy; };
 struct JumpBottom {};
 struct PaneGrab   { int i; };
 struct PaneDrag   { int i; float dx; };
-struct ChatPress  { float y; };
-struct ChatDrag   { float y; };
+struct ChatPress  { float x, y; int count; };   ///< y in content space
+struct ChatDrag   { float x, y; };
 struct PickUser   { int i; bool open; };     ///< open: a double-click opens a query
 struct UserButton { int i; };
 struct Quit       {};
@@ -75,6 +76,21 @@ struct EditRow    { int i; bool open; };
 struct EditButton { int i; };                ///< Add, Remove, Edit
 struct EditCheck  { int i; };
 struct EditClose  {};
+// the pointer, the way a toolkit tracks it
+struct Hover      { nav::Area area; int i; };       ///< entered a menu bar title or a menu row
+struct Unhover    { nav::Area area; int i; };       ///< left it
+enum class Bar : std::uint8_t { chat, users, tree };
+struct ScrollTree { float dy; };
+struct BarPress   { Bar bar; ScrollPart part; float y; };
+struct BarDrag    { Bar bar; ScrollPart part; float travel; };
+struct InputPress { float x; int count; bool extend; };
+struct InputDrag  { float x; };
+struct Blink      {};                               ///< the caret's blink
+struct LinkHover  { int line; };                    ///< -1: off every link
+struct OpenLink   { int k; };                       ///< ChatState::urls[k]
+struct LinkMenu   { int k; Vec2 at; };
+struct InputMenu  { Vec2 at; };
+struct WindowFocus{ bool focused; };
 }  // namespace msg
 
 using Msg = std::variant<msg::Net, msg::Second, msg::FocusRow, msg::FoldRow, msg::MenuBar, msg::MenuRow, msg::PopupRow,
@@ -82,7 +98,9 @@ using Msg = std::variant<msg::Net, msg::Second, msg::FocusRow, msg::FoldRow, msg
                          msg::ScrollChat, msg::ScrollUsers, msg::JumpBottom, msg::PaneGrab, msg::PaneDrag, msg::ChatPress,
                          msg::ChatDrag, msg::PickUser, msg::UserButton, msg::Quit, msg::WinKey, msg::WinText,
                          msg::FocusField, msg::NetPick, msg::NetButton, msg::NetCheck, msg::NetConnect, msg::NetClose,
-                         msg::EditTab, msg::EditRow, msg::EditButton, msg::EditCheck, msg::EditClose>;
+                         msg::EditTab, msg::EditRow, msg::EditButton, msg::EditCheck, msg::EditClose, msg::Hover,
+                         msg::Unhover, msg::BarPress, msg::BarDrag, msg::InputPress, msg::InputDrag, msg::Blink,
+                         msg::LinkHover, msg::OpenLink, msg::LinkMenu, msg::InputMenu, msg::WindowFocus, msg::ScrollTree>;
 
 // ── the model ───────────────────────────────────────────────────────────
 
@@ -117,6 +135,16 @@ struct Model {
     float           pane_at_press = 0;
     std::string     popup_nick;          ///< whose nick menu is open
     core::SessionId popup_session{};     ///< whose tab menu is open
+    std::string     popup_url;           ///< whose link menu is open
+    enum class PopupFor : std::uint8_t { none, nick, tab, chat, link, input };
+    PopupFor        popup_for = PopupFor::none;   ///< what the open right-click menu is about
+
+    // the caret blinks for a while after the last keystroke, then rests on
+    bool            blinking = false;
+    int             blink_ticks = 0;     ///< blinks left before it rests
+    bool            window_focused = true;
+    bool            notifications = true;   ///< desktop notifications for highlights and private messages
+    int             shown_current = -1;     ///< the tree row last scrolled into view
 
     // what's saved: who you are, the networks
     core::UserInfo                   user;

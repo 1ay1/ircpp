@@ -303,8 +303,8 @@ struct PrefPage { int i; };
 struct SelectNetwork { int i; };
 struct PaneGrab { int i; };
 struct PaneDrag { int i; float dx; };
-struct ChatPress { float y; };
-struct ChatDrag { float y; };
+struct ChatPress { float x, y; int count; };
+struct ChatDrag { float x, y; };
 struct OpenPopup { int kind; int i; Vec2 at; };   ///< 0 nick, 1 tab, 2 chat text, 3 input box
 struct ClosePopup {};
 struct PopupPick { int level; int i; };            ///< 0 the popup, 1 its submenu, 2 that one's
@@ -390,13 +390,15 @@ inline std::optional<Action> route_click(const State& s, const Clicked& c, Vec2 
 inline std::optional<Action> route_press(const State& s, const Pressed& p) {
     if (p.button != MouseButton::left) return std::nullopt;
     if (int i = which(p, "pane", 2); i >= 0) return PaneGrab{i};
-    if (p.node == node_id("chat")) return ChatPress{p.local.y + s.win.sess.chat.scroll.offset.y};
+    if (p.node == node_id("chat"))
+        return ChatPress{p.local.x, p.local.y + std::clamp(s.win.sess.chat.scroll.offset.y, 0.0f, s.win.sess.chat.scroll.max_offset.y), p.count};
     return std::nullopt;
 }
 
 inline std::optional<Action> route_drag(const State& s, const Dragged& d) {
     if (int i = which(d, "pane", 2); i >= 0) return PaneDrag{i, d.travel.x()};
-    if (d.node == node_id("chat")) return ChatDrag{d.local.y + s.win.sess.chat.scroll.offset.y};
+    if (d.node == node_id("chat"))
+        return ChatDrag{d.local.x, d.local.y + std::clamp(s.win.sess.chat.scroll.offset.y, 0.0f, s.win.sess.chat.scroll.max_offset.y)};
     return std::nullopt;
 }
 
@@ -671,12 +673,9 @@ inline void apply_action(State& s, const Action& a) {
             if (x.i == 0) s.prefs.pane_left = std::clamp(s.pane_at_press + x.dx, 60.0f, 600.0f);
             else s.prefs.pane_right = std::clamp(s.pane_at_press - x.dx, 80.0f, 600.0f);
         } else if constexpr (std::is_same_v<T, ChatPress>) {
-            ChatState& ch = w.sess.chat;
-            ch.sel_anchor = ch.line_at(x.y);
-            ch.sel_end = -1;
+            chat_select::press(w.sess.chat, x.x, x.y, x.count);
         } else if constexpr (std::is_same_v<T, ChatDrag>) {
-            ChatState& ch = w.sess.chat;
-            if (ch.sel_anchor >= 0) ch.sel_end = ch.line_at(x.y);
+            chat_select::drag(w.sess.chat, x.x, x.y);
         } else if constexpr (std::is_same_v<T, OpenPopup>) {
             close_popup(w);
             w.menu_open = -1;
@@ -928,6 +927,8 @@ inline State make_scene(std::string_view name, Vec2 size) {
         w.sess.input.misspelled = spell_ranges(w.sess.input.text);
         w.sess.chat.sel_anchor = 4;
         w.sess.chat.sel_end = 6;
+        w.sess.chat.sel_anchor_col = 3;    // from "ning all" to "carol"
+        w.sess.chat.sel_end_col = 5;
     }
     const auto popup = [&](std::vector<MenuEntry> m, Vec2 at, int hover = -1, int sub = -1, int sub_hover = -1, int sub2 = -1) {
         w.popup = std::move(m);

@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -124,6 +125,61 @@ inline void clear(InputState& in) {
     in.caret = -1;
     in.sel_anchor = -1;
     in.misspelled.clear();
+}
+
+// ── the pointer ─────────────────────────────────────────────────────────────
+
+/// The character boundary nearest `local_x` px from the entry's left edge
+/// (as the view last laid the text out: InputState::xs and shift).
+[[nodiscard]] inline int caret_from_x(const InputState& in, float local_x) {
+    const auto& xs = in.xs;
+    const int n = static_cast<int>(in.text.size());
+    if (xs.size() != in.text.size() + 1) return local_x <= InputState::text_left ? 0 : n;
+    const float x = local_x - InputState::text_left + in.shift;
+    int best = 0;
+    float best_d = x < 0 ? -x : x;
+    for (int b = 1; b <= n; ++b) {
+        if (b < n && (static_cast<unsigned char>(in.text[static_cast<std::size_t>(b)]) & 0xC0) == 0x80) continue;
+        const float d = std::abs(xs[static_cast<std::size_t>(b)] - x);
+        if (d < best_d) { best_d = d; best = b; }
+    }
+    return best;
+}
+
+/// The word around byte `at`: [start, end).
+[[nodiscard]] inline std::pair<int, int> word_at(std::string_view t, int at) {
+    const auto is_word = [&](int i) { return i >= 0 && i < static_cast<int>(t.size()) && t[static_cast<std::size_t>(i)] != ' '; };
+    int a = at, b = at;
+    if (!is_word(at) && is_word(at - 1)) a = b = at - 1;
+    if (!is_word(a)) return {at, at};
+    while (is_word(a - 1)) --a;
+    while (is_word(b)) ++b;
+    return {a, b};
+}
+
+/// A press in the input box: one click puts the caret there (Shift extends
+/// the selection to it), a double click selects the word, a triple the line.
+inline void press(InputState& in, float local_x, int count, bool extend) {
+    const int at = caret_from_x(in, local_x);
+    if (count >= 3) { select_all(in); return; }
+    if (count == 2) {
+        const auto [a, b] = word_at(in.text, at);
+        in.sel_anchor = a;
+        set_caret(in, b);
+        return;
+    }
+    if (extend) {
+        if (in.sel_anchor < 0) in.sel_anchor = in.caret_at();
+    } else {
+        in.sel_anchor = at;
+    }
+    set_caret(in, at);
+}
+
+/// The pointer, held down, is at `local_x`: the selection follows it.
+inline void drag(InputState& in, float local_x) {
+    if (in.sel_anchor < 0) in.sel_anchor = in.caret_at();
+    set_caret(in, caret_from_x(in, local_x));
 }
 
 // ── history (Up / Down) ─────────────────────────────────────────────────

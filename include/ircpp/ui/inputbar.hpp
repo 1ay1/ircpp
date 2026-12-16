@@ -59,6 +59,13 @@ struct InputState {
     int sel_anchor = -1;             ///< selection from here to the caret (-1: none)
     std::vector<std::pair<int, int>> misspelled;   ///< spell checking: byte ranges
     std::string typing;              ///< "alice is typing..."; empty: hidden
+    bool caret_on = true;            ///< the caret's blink phase (the program toggles it)
+
+    // written by input_row() as it lays the text out (derived, like
+    // ChatState::tops), so a press can be mapped to a caret position
+    mutable std::vector<float> xs{};  ///< the caret's x at each byte, from the text's left edge
+    mutable float shift = 0;          ///< how far the text is scrolled left to keep the caret in view
+    static constexpr float text_left = 6;   ///< the entry's border and padding
 
     [[nodiscard]] int caret_at() const noexcept {
         return caret < 0 ? static_cast<int>(text.size()) : std::min(caret, static_cast<int>(text.size()));
@@ -66,21 +73,55 @@ struct InputState {
     [[nodiscard]] bool has_selection() const noexcept { return sel_anchor >= 0 && sel_anchor != caret_at(); }
 };
 
-/// The input row and the typing line. Nick button: id_of(id_nick); input: id_of(id).
-[[nodiscard]] inline Node input_row(const Ui& u, std::string_view id, std::string_view id_nick, const InputState& s) {
+/// The input row. The input box is id_of(id), the nick button id_of(id_nick).
+/// `width`: the row's width, so a long line scrolls to keep the caret in view
+/// (0: unknown, the text is clipped).
+[[nodiscard]] inline Node input_row(const Ui& u, std::string_view id, std::string_view id_nick, const InputState& s,
+                                    float width = 0) {
     const Look& L = u.L;
     std::vector<Node> row;
+    float used = 0;   // what the nick button and icon take
     if (L.prefs.input_nick) {
         // the mode icon sits before the button (gui_input_icon), the nick in it
-        if (L.prefs.input_icon && s.prefix != Prefix::none) row.push_back(ulist_icon(s.prefix));
+        if (L.prefs.input_icon && s.prefix != Prefix::none) { row.push_back(ulist_icon(s.prefix)); used += 19; }
         Node face = button_face(u, Node(label_c(u, s.nick, s.away ? L.pal[COL_AWAY] : L.ui.fg)), u.hov(id_nick), u.prs(id_nick),
                                 {.pad_x = 4, .pad_y = 1, .min_height = 20});
         face.style().id = node_id(id_nick);
+        face.style().cursor = CursorShape::pointer;
         row.push_back(std::move(face));
+        used += std::ceil(u.advance(s.nick, L.ui_size, false)) + 8 + 3;
+    }
+    // where every byte boundary lands, then a scroll that keeps the caret in view
+    const bool mono_font = L.prefs.input_style;
+    const float fs = mono_font ? L.text_size : L.ui_size;
+    const std::size_t n = s.text.size();
+    s.xs.assign(n + 1, 0.0f);
+    if (mono_font) {
+        const float cell = u.cell();
+        int cols = 0;
+        for (std::size_t b = 1; b <= n; ++b) {
+            if ((static_cast<unsigned char>(s.text[b - 1]) & 0xC0) != 0x80) ++cols;
+            s.xs[b] = static_cast<float>(cols) * cell;
+        }
+    } else {
+        for (std::size_t b = 1; b <= n; ++b)
+            s.xs[b] = b == n || (static_cast<unsigned char>(s.text[b]) & 0xC0) != 0x80
+                    ? u.advance(std::string_view{s.text}.substr(0, b), fs, false) : s.xs[b - 1];
+    }
+    if (width > 0) {
+        const float inner = std::max(width - used - 2 * InputState::text_left, 20.0f);
+        const float caret_x = s.xs[static_cast<std::size_t>(s.caret_at())], total = s.xs.back();
+        float shift = s.shift;
+        if (caret_x - shift > inner - 2) shift = caret_x - inner + 2;
+        if (caret_x - shift < 0) shift = std::max(caret_x - inner / 3, 0.0f);   // jump back by a third, as GTK does
+        if (total - shift < inner - 2) shift = std::max(total - inner + 2, 0.0f);
+        s.shift = shift;
+    } else {
+        s.shift = 0;
     }
     row.push_back(entry(u, id, s.text, {.focused = s.focused, .input_style = true, .caret = s.caret,
                                         .sel_from = s.has_selection() ? s.sel_anchor : -1, .sel_to = s.caret_at(),
-                                        .misspelled = s.misspelled}));
+                                        .shift = s.shift, .caret_on = s.caret_on, .misspelled = s.misspelled}));
     std::vector<Node> col;
     col.push_back((h_list(std::move(row), 3) | align(Align::center) | fill_width()).build());
     if (!s.typing.empty())

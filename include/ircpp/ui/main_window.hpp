@@ -51,6 +51,7 @@ struct SessionView {
 struct MainWindowState {
     std::vector<ChanItem> chans;
     int current = 1;
+    ScrollState tree_scroll{};
     SessionView sess;
     MenuState menu;
     int menu_open = -1, menu_hover = -1, sub_open = -1, menu_sub_hover = -1;
@@ -185,7 +186,7 @@ namespace detail {
     col.push_back((node(xtext(u, "chat", sv.chat, width_px - 2)) | grow(1, 1) | min_size(0, 0)).build());
     if (sv.search_open) col.push_back(search_bar(u, "search", sv.search));
     if (sv.reply_open) col.push_back(reply_bar(u, "reply", sv.reply_nick, sv.reply_quote));
-    col.push_back(input_row(u, "input", "nick", sv.input));
+    col.push_back(input_row(u, "input", "nick", sv.input, width_px));
     Node column = (v_list(std::move(col), 3) | fill_both()).build();
     if (!sv.cmd_open) return column;
     // the "/" list sits right on top of the input row
@@ -226,7 +227,7 @@ namespace detail {
     int ul_pos = p.ulist_pos < 1 || p.ulist_pos > 4 ? 3 : p.ulist_pos;
     if (tab_pos == ul_pos) tab_pos = ul_pos == 3 ? 4 : 3;
 
-    Node switcher = tree ? frame(u, chan_tree(u, "tree-row", "tree-exp", s.chans, s.current))
+    Node switcher = tree ? frame(u, chan_tree(u, "tree-row", "tree-exp", s.chans, s.current, &s.tree_scroll))
                          : chan_tabs(u, "tab", "tabctl", s.chans, s.current,
                                      {.vertical = tab_pos <= 4, .overflow = s.tabs_overflow});
     std::vector<Node> left, right;
@@ -247,16 +248,17 @@ namespace detail {
             if (i > 0) stacked.push_back(detail::pane_handle_h(u));
             stacked.push_back((node(std::move(parts[i])) | grow(1, 1) | min_size(0, 0)).build());
         }
-        return (v_list(std::move(stacked)) | width(width_px) | fill_height()).build();
+        return (v_list(std::move(stacked)) | width(width_px) | min_size(width_px, 0)).build();
     };
     std::vector<Node> panes;
+    const float handle_w = u.L.gtk2() ? 6.0f : 1.0f;
     float chat_w = u.c.size.x;
     if (!left.empty()) {
         panes.push_back(side(std::move(left), p.pane_left));
         panes.push_back(detail::pane_handle_v(u, 0));
-        chat_w -= p.pane_left + 1;
+        chat_w -= p.pane_left + handle_w;
     }
-    if (!right.empty()) chat_w -= std::max(p.pane_right, 80.0f) + 1;
+    if (!right.empty()) chat_w -= std::max(p.pane_right, 80.0f) + handle_w;
     panes.push_back((node(chat_column(u, s, chat_w)) | grow(1, 1) | min_size(0, 0)).build());
     if (!right.empty()) {
         panes.push_back(detail::pane_handle_v(u, 1));

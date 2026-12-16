@@ -534,7 +534,18 @@ namespace detail {
                 layer.push_back(std::move(body));
                 body = (z(std::move(layer)) | width(right_w)).build();
             }
-            Node gutter = gap_box(av, 1);
+            // the gutter: the margin, then the avatar column. A group's first message
+            // has the avatar; every other line its time there (and events a mark
+            // in the margin), so each line says when it was said
+            std::string when = l.stamp;
+            while (!when.empty() && when.back() == ' ') when.pop_back();
+            const auto time_cell = [&](Rgb ink) {
+                if (!L.prefs.stamp || when.empty()) return gap_box(av, lh);
+                return (h(text_owned(when) | font(std::round(L.ui_size * 0.74f)) | fg(ink)) | justify(Justify::end)
+                        | align(Align::center) | size(av, lh)).build();
+            };
+            Node mark = gap_box(lead, 1);
+            Node gutter = time_cell(ink0.fade(0.4f));
             std::vector<Node> column;
             if (sh.kind == LineShape::message && starts_group[i]) {
                 const Rgb ink = detail::left_ink(L, sp.left, sh.nick, L.pal[nick_color_index(sh.nick)]);
@@ -549,27 +560,27 @@ namespace detail {
                     head.push_back((h(text_owned(std::string{role}) | font(std::round(L.ui_size * 0.72f)) | bold | fg(ink))
                                     | pad(0, 5) | height(15) | center | radius(4) | bg(ink.fade(0.14f))).build());
                 }
-                if (L.prefs.stamp) head.push_back(Node(text_owned(l.stamp) | font(small) | fg(dim)));
+                if (L.prefs.stamp && !when.empty()) head.push_back(Node(text_owned(when) | font(small) | fg(ink0.fade(0.55f))));
                 column.push_back((h_list(std::move(head), 7) | align(Align::center) | height(head_h)).build());
             } else if (sh.kind != LineShape::message) {
-                // events: joins, parts and actions get a small mark in the avatar
-                // column; server text (a MOTD, notices) none, just quieter
+                // events: joins, parts and actions get a small mark in the margin;
+                // server text (topics, a MOTD, notices) just its time
                 const bool join = sp.left.find("-->") != std::string::npos, part = sp.left.find("<--") != std::string::npos;
                 const bool act = sh.kind == LineShape::action;
                 if (join || part || act) {
                     const Rgb mark_ink = join ? L.pal[3] : part ? L.pal[4] : L.ui.selected_bg;
                     const char* glyph = join ? "\u2192" : part ? "\u2190" : "\u2731";
-                    gutter = (h(text_owned(glyph) | font(L.ui_size) | fg(mark_ink)) | center | size(av, lh)).build();
+                    mark = (h(text_owned(glyph) | font(std::round(L.ui_size * 0.85f)) | bold | fg(mark_ink)) | center | size(lead, lh)).build();
                 }
-                body = (node(std::move(body)) | opacity(act ? 1.0f : join || part ? 0.78f : 0.9f)).build();
+                body = (node(std::move(body)) | opacity(act ? 1.0f : join || part ? 0.85f : 0.95f)).build();
             }
             column.push_back(std::move(body));
             Node col = (v_list(std::move(column)) | align(Align::start)).build();
             const float top = sh.kind == LineShape::message && starts_group[i] ? 12.0f : s.body_dy[i];
             col.style().layout.margin.top = top;
-            Node gut = (v(node(std::move(gutter))) | width(av) | margin(top, 0, 0, 0)).build();
+            Node gut = (h(node(std::move(mark)), node(std::move(gutter))) | align(Align::start) | width(lead + av) | margin(top, 0, 0, 0)).build();
             row = (h(node(std::move(gut)), node(std::move(col)))
-                   | gap(col_gap) | align(Align::start) | pad(0, 0, 0, lead) | height(own_h) | fill_width()
+                   | gap(col_gap) | align(Align::start) | height(own_h) | fill_width()
                    | bg(l.selected ? L.pal.mark_bg() : L.pal.bg().fade(0.0f))).build();
         }
         rows.push_back(std::move(row));

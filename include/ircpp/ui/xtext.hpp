@@ -22,6 +22,7 @@
 #include <ircpp/irc/format.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -104,6 +105,9 @@ struct ChatState {
     /// the message column, as xtext() last laid it out: where it starts,
     /// how wide it is, one cell and one row of the font
     mutable float text_x = 0, text_w = 0, cell_w = 8, line_h = 16;
+    /// where each line's message text starts below its top (the modern
+    /// layout puts a name header above the first message of a group)
+    mutable std::vector<float> body_dy{};
 
     [[nodiscard]] bool char_mode() const noexcept { return sel_anchor_col >= 0; }
     [[nodiscard]] bool has_selection() const noexcept {
@@ -142,7 +146,8 @@ struct ChatState {
         if (x < text_x) return {line, -1};
         const std::string plain = strip_irc(split_tab(lines[static_cast<std::size_t>(line)].text).right);
         const std::vector<int> starts = wrap_starts(plain, static_cast<int>(text_w / std::max(cell_w, 1.0f)));
-        const int r = std::clamp(static_cast<int>((y - tops[static_cast<std::size_t>(line)]) / std::max(line_h, 1.0f)), 0,
+        const float dy = static_cast<std::size_t>(line) < body_dy.size() ? body_dy[static_cast<std::size_t>(line)] : 0.0f;
+        const int r = std::clamp(static_cast<int>((y - tops[static_cast<std::size_t>(line)] - dy) / std::max(line_h, 1.0f)), 0,
                                  static_cast<int>(starts.size()) - 1);
         const int row_end = r + 1 < static_cast<int>(starts.size()) ? starts[static_cast<std::size_t>(r) + 1] : utf8_len(plain);
         const int k = static_cast<int>(std::round((x - text_x) / std::max(cell_w, 1.0f)));
@@ -369,6 +374,230 @@ struct LinkSink {
     return static_cast<int>(wrap_starts(strip_irc(right), static_cast<int>(width / cell)).size());
 }
 
+/// What a chat line is, for the modern layout.
+struct LineShape {
+    enum Kind { message, action, event, day } kind = event;
+    std::string nick;          ///< message: who said it (no mode prefix)
+    char prefix = 0;           ///< '@', '+' ... or 0
+};
+
+[[nodiscard]] inline LineShape line_shape(const ChatLine& l) {
+    if (l.day) return {LineShape::day, {}, 0};
+    std::string left = strip_irc(split_tab(l.text).left);
+    while (!left.empty() && left.front() == ' ') left.erase(left.begin());
+    while (!left.empty() && left.back() == ' ') left.pop_back();
+    if (left == "*") return {LineShape::action, {}, 0};
+    char prefix = 0;
+    if (!left.empty() && std::string_view{"~&@%+"}.find(left.front()) != std::string_view::npos && left.size() > 1) {
+        prefix = left.front();
+        left.erase(left.begin());
+    }
+    const auto nick_char = [](unsigned char c) {
+        return std::isalnum(c) != 0 || c >= 0x80 || std::string_view{"[]\\`_^{|}-"}.find(static_cast<char>(c)) != std::string_view::npos;
+    };
+    const bool is_nick = !left.empty() && left.front() != '-' && std::ranges::all_of(left, nick_char);
+    if (!is_nick) return {LineShape::event, {}, 0};
+    return {LineShape::message, std::move(left), prefix};
+}
+
+namespace detail {
+/// The colour a line's left part is drawn in (the nick's), else `dflt`.
+[[nodiscard]] inline Rgb left_ink(const Look& L, std::string_view left, std::string_view nick, Rgb dflt) {
+    for (const Run& r : parse_irc(left)) {
+        if (r.text.find(nick) == std::string::npos) continue;   // a mode prefix in its own colour
+        if (r.has_fg_rgb) return hex(r.fg_rgb);
+        if (r.fg >= 0) return L.pal[r.fg];
+        break;
+    }
+    return dflt;
+}
+/// The capital a nick's avatar shows.
+[[nodiscard]] inline std::string initial_of(std::string_view nick) {
+    for (std::size_t i = 0; i < nick.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(nick[i]);
+        if (std::isalnum(c) != 0) return std::string(1, static_cast<char>(std::toupper(c)));
+        if (c >= 0x80) {
+            std::size_t n = 1;
+            while (i + n < nick.size() && (static_cast<unsigned char>(nick[i + n]) & 0xC0) == 0x80) ++n;
+            return std::string{nick.substr(i, n)};
+        }
+    }
+    return "?";
+}
+}  // namespace detail
+
+/// The modern chat: messages grouped under their sender (an avatar with the
+/// nick's initial, the nick, the time), the rest of the group tucked under
+/// it; joins, parts and the like as quiet single lines; days as a centred
+/// pill. Same ids, selection and links as the classic layout.
+[[nodiscard]] inline Node modern_chat(const Ui& u, std::string_view id, const ChatState& s, float area_width) {
+    const Look& L = u.L;
+    const float space = u.cell();
+    const float lh = u.chat_line();
+    const float av = std::clamp(std::round(L.text_size * 2.6f), 28.0f, 44.0f);
+    const float lead = 14, col_gap = 12;
+    const float text_x = lead + av + col_gap;
+    const float head_h = std::round(L.ui_size * 1.3f) + 4;
+    const float area_w = (area_width > 0 ? area_width : u.c.size.x * 0.6f) - L.scrollbar_w() - 4;
+    const float right_w = std::max(area_w - text_x - 18.0f, 40.0f);
+    s.text_x = text_x;
+    s.text_w = right_w;
+    s.cell_w = space;
+    s.line_h = lh;
+
+    const std::size_t count = s.lines.size();
+    const bool marker_shown = L.prefs.show_marker && s.marker_after >= 0;
+    std::vector<LineShape> shapes(count);
+    std::vector<bool> starts_group(count, false);
+    std::vector<float> heights(count, lh);
+    s.tops.assign(count, 0.0f);
+    s.body_dy.assign(count, 0.0f);
+    float total = 6;   // a little air above the first line
+    for (std::size_t i = 0; i < count; ++i) {
+        const ChatLine& l = s.lines[i];
+        shapes[i] = line_shape(l);
+        s.tops[i] = total;
+        const int rows = l.day ? 1 : chat_rows(u, split_tab(l.text).right, right_w);
+        switch (shapes[i].kind) {
+            case LineShape::day:
+                heights[i] = lh + 26;
+                break;
+            case LineShape::message: {
+                const bool cont = i > 0 && shapes[i - 1].kind == LineShape::message && !s.lines[i - 1].day
+                                  && shapes[i - 1].nick == shapes[i].nick
+                                  && !(marker_shown && static_cast<int>(i) - 1 == s.marker_after);
+                starts_group[i] = !cont;
+                if (cont) { s.body_dy[i] = 1; heights[i] = lh * static_cast<float>(rows) + 2; }
+                else {
+                    s.body_dy[i] = 12 + head_h;
+                    heights[i] = 12 + std::max(head_h + lh * static_cast<float>(rows), av) + 2;
+                }
+                break;
+            }
+            default:
+                s.body_dy[i] = 4;
+                heights[i] = lh * static_cast<float>(rows) + 8;
+                break;
+        }
+        if (marker_shown && static_cast<int>(i) == s.marker_after) heights[i] += 9;
+        total += heights[i];
+    }
+    total += 8;
+    const float view_h = s.scroll.viewport.y > 0 ? s.scroll.viewport.y : std::max(u.c.size.y, 600.0f);
+    const float view_top = std::clamp(s.scroll.offset.y, 0.0f, std::max(total - view_h, 0.0f));
+    const float lo = view_top - view_h, hi = view_top + 2 * view_h;
+    std::size_t first = 0, last = count;
+    while (first < count && s.tops[first] + heights[first] < lo) ++first;
+    while (last > first && s.tops[last - 1] > hi) --last;
+
+    s.urls.clear();
+    const std::string url_id = std::string{id} + "-url";
+    const Rgb ink0 = L.pal.fg();
+    const Rgb dim = ink0.fade(0.5f);
+    const float small = std::round(L.ui_size * 0.82f);
+    std::vector<Node> rows;
+    rows.reserve(last - first + 3);
+    rows.push_back((box() | height(first > 0 ? s.tops[first] : 6.0f)).build());
+    for (std::size_t i = first; i < last; ++i) {
+        ChatLine l = s.lines[i];
+        const LineShape& sh = shapes[i];
+        l.selected = l.selected || (!s.char_mode() && s.in_selection(static_cast<int>(i)));
+        const float own_h = heights[i] - (marker_shown && static_cast<int>(i) == s.marker_after ? 9.0f : 0.0f);
+        const Split sp = split_tab(l.text);
+        Node row;
+        if (sh.kind == LineShape::day) {
+            const Rgb rule = ink0.fade(0.1f);
+            row = (h(box() | height(1) | grow() | bg(rule),
+                     h(text_owned(l.text) | font(small) | bold | fg(ink0.fade(0.6f))) | pad(3, 10) | pill | bg(ink0.fade(0.06f)),
+                     box() | height(1) | grow() | bg(rule))
+                   | gap(10) | align(Align::center) | pad(0, 18) | height(own_h) | fill_width()).build();
+        } else {
+            Node body = chat_paragraph(u, sp.right, l.selected, static_cast<int>(i) == s.hover_url_line,
+                                       {url_id, static_cast<int>(i), &s.urls}, s.selected_cols(static_cast<int>(i)));
+            body.style().layout.width = px(right_w);
+            body.style().layout.grow = 0;
+            if (const auto [c0, c1] = s.selected_cols(static_cast<int>(i)); c0 >= 0 && c1 > c0) {
+                const std::string plain = strip_irc(sp.right);
+                const std::vector<int> st = wrap_starts(plain, static_cast<int>(right_w / std::max(space, 1.0f)));
+                const int n = utf8_len(plain);
+                std::vector<Node> layer;
+                for (std::size_t r = 0; r < st.size(); ++r) {
+                    const int rs = st[r], re = r + 1 < st.size() ? st[r + 1] : n;
+                    const int a = std::max(c0, rs), b = std::min(c1, re);
+                    if (b <= a) continue;
+                    layer.push_back((box() | size(static_cast<float>(b - a) * space, lh) | radius(2) | bg(L.pal.mark_bg())
+                                     | absolute(static_cast<float>(a - rs) * space, static_cast<float>(r) * lh)).build());
+                }
+                layer.push_back(std::move(body));
+                body = (z(std::move(layer)) | width(right_w)).build();
+            }
+            Node gutter = gap_box(av, 1);
+            std::vector<Node> column;
+            if (sh.kind == LineShape::message && starts_group[i]) {
+                const Rgb ink = detail::left_ink(L, sp.left, sh.nick, L.pal[nick_color_index(sh.nick)]);
+                const Rgb on = luma(ink) > 0.6f ? hex(0x1a1a1a) : colors::white;
+                gutter = (h(text_owned(detail::initial_of(sh.nick)) | font(av * 0.42f) | bold | fg(on)) | center | size(av, av) | pill
+                          | linear_gradient(lighten(ink, 0.08f), darken(ink, 0.08f))).build();
+                std::vector<Node> head;
+                head.push_back(Node(text_owned(sh.nick) | font(L.ui_size) | bold | fg(ink)));
+                if (sh.prefix != 0) {
+                    const std::string_view role = sh.prefix == '@' ? "op" : sh.prefix == '+' ? "voice" : sh.prefix == '%' ? "halfop"
+                                                : sh.prefix == '&' ? "admin" : "owner";
+                    head.push_back((h(text_owned(std::string{role}) | font(std::round(L.ui_size * 0.72f)) | bold | fg(ink))
+                                    | pad(0, 5) | height(15) | center | radius(4) | bg(ink.fade(0.14f))).build());
+                }
+                if (L.prefs.stamp) head.push_back(Node(text_owned(l.stamp) | font(small) | fg(dim)));
+                column.push_back((h_list(std::move(head), 7) | align(Align::center) | height(head_h)).build());
+            } else if (sh.kind != LineShape::message) {
+                // events: a small mark in the avatar column, the line itself quieter
+                const bool join = sp.left.find("-->") != std::string::npos, part = sp.left.find("<--") != std::string::npos;
+                const Rgb mark_ink = join ? L.pal[3] : part ? L.pal[4] : sh.kind == LineShape::action ? L.ui.selected_bg : dim;
+                const char* glyph = join ? "\u2192" : part ? "\u2190" : sh.kind == LineShape::action ? "\u2731" : "\u2022";
+                gutter = (h(text_owned(glyph) | font(L.ui_size) | fg(mark_ink)) | center | size(av, lh)).build();
+                body = (node(std::move(body)) | opacity(sh.kind == LineShape::action ? 1.0f : 0.78f)).build();
+            }
+            column.push_back(std::move(body));
+            Node col = (v_list(std::move(column)) | align(Align::start)).build();
+            const float top = sh.kind == LineShape::message && starts_group[i] ? 12.0f : s.body_dy[i];
+            col.style().layout.margin.top = top;
+            Node gut = (v(node(std::move(gutter))) | width(av) | margin(top, 0, 0, 0)).build();
+            row = (h(node(std::move(gut)), node(std::move(col)))
+                   | gap(col_gap) | align(Align::start) | pad(0, 0, 0, lead) | height(own_h) | fill_width()
+                   | bg(l.selected ? L.pal.mark_bg() : L.pal.bg().fade(0.0f))).build();
+        }
+        rows.push_back(std::move(row));
+        if (marker_shown && static_cast<int>(i) == s.marker_after) {
+            const Rgb mk = L.pal[COL_MARKER];
+            rows.push_back((h(box() | height(1) | grow() | bg(mk), h(text<"NEW"> | font(std::round(L.ui_size * 0.7f)) | bold | fg(colors::white))
+                                | pad(0, 5) | height(14) | center | radius(4) | bg(mk))
+                            | align(Align::center) | pad(0, 12, 0, lead) | height(9) | fill_width()).build());
+        }
+    }
+    if (last < count) rows.push_back((box() | height(total - s.tops[last])).build());
+    else rows.push_back(gap_box(1, 8));
+
+    Node text_area = (v_list(std::move(rows)) | scroll(s.scroll) | fill_both() | clip).build();
+    text_area.style().id = node_id(id);
+    text_area.style().cursor = CursorShape::text;
+    std::vector<Node> layers;
+    layers.push_back(std::move(text_area));
+    if (L.prefs.jump_button && s.scroll.scrollable_y() && !s.scroll.at_bottom()) {
+        const bool hov = u.hov(id, 1);
+        const std::string what = s.new_lines > 0
+            ? "\u2193 " + std::to_string(s.new_lines) + (s.new_lines == 1 ? " new message" : " new messages")
+            : std::string{"\u2193 Jump to latest"};
+        Node pill_ = (h(text_owned(what) | font(L.ui_size) | bold | fg(L.ui.selected_fg)) | pad(5, 12) | pill
+                      | bg(hov ? lighten(L.ui.selected_bg, 0.06f) : L.ui.selected_bg)
+                      | shadow(8, colors::black.fade(0.25f), {0, 2})).build();
+        pill_.style().id = node_id(id, 1);
+        pill_.style().cursor = CursorShape::pointer;
+        layers.push_back((v(spacer(), h(spacer(), node(std::move(pill_)), spacer())) | pad(10) | size(pct(100), pct(100)) | absolute(0, 0)).build());
+    }
+    Node area = (z(std::move(layers)) | grow(1, 1) | min_size(0, 0) | fill_height()).build();
+    return (h(node(std::move(area)), node(vscrollbar(u, s.scroll, L.pal.fg(), L.pal.bg(), std::string{id} + "-sb")))
+            | fill_both() | bg(L.pal.bg())).build();
+}
+
 /// The chat box. The scroll region is id_of(id); the jump button id_of(id, 1).
 ///
 /// `s` must live in the model: the scroll node points at s.scroll. `width`
@@ -376,6 +605,8 @@ struct LinkSink {
 /// a wrapped line has to know its width up front to get its height right
 /// (0: a guess from the frame).
 [[nodiscard]] inline Node xtext(const Ui& u, std::string_view id, const ChatState& s, float area_width = 0) {
+    if (u.L.prefs.chat_style == 1) return modern_chat(u, id, s, area_width);
+    s.body_dy.clear();
     const Look& L = u.L;
     const float space = u.cell();
     float stamp_w = 0;

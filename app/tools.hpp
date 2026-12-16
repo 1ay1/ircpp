@@ -41,11 +41,12 @@ struct Out {
     std::string              insert;          ///< text for the input box
     bool                     save = false;    ///< write the settings file
     bool                     fullscreen_toggle = false;
+    std::optional<std::size_t> connect;       ///< connect m.networks[i]
 };
 
 /// The controls a tool window's clicks land on.
 enum Part : int { on_row, on_button, on_check, on_spin_up, on_spin_down, on_head, on_chart, on_cat, on_pref, on_alert,
-                  on_browse, on_close, on_toggle, on_radio, on_pick, on_dismiss };
+                  on_browse, on_close, on_toggle, on_radio, on_pick, on_dismiss, on_preview };
 
 // ── small helpers ───────────────────────────────────────────────────────
 
@@ -291,6 +292,8 @@ inline void apply_prefs(Model& m) {
     p.chat_font = pref(m, "Appearance", "Font").value_or("");
     (void)use_chat_font(p.chat_font);
     // Chat
+    p.chat_style = pref(m, "Chat", "Message layout").value_or("Modern") == "Classic" ? 0 : 1;
+    m.win.menu.classic_chat = p.chat_style == 0;
     p.show_marker = pref_on(m, "Chat", "Mark where I stopped reading", true);
     m.cmd_hints = pref_on(m, "Chat", "Suggest commands as I type /", true);
     m.client.muted.clear();
@@ -378,6 +381,13 @@ inline void open(Model& m, Tool t, Out& o) {
         case Tool::edit_list: start_list(m); break;
         case Tool::preferences: ts.prefs.edit.row = -1; ts.prefs.open = -1; break;
         case Tool::about: ts.about_page = 0; break;
+        case Tool::bouncer:
+            ts.bnc.error.clear();
+            ts.bnc.row = 0;
+            if (!is_open(m, t)) ts.open.push_back(t);
+            networks::focus_field(m, Field::bnc, true);
+            ts.bnc.row = 0;
+            return;
         default: break;
     }
     if (!is_open(m, t)) ts.open.push_back(t);
@@ -393,6 +403,7 @@ inline void close(Model& m, Tool t) {
             case Field::pref: return t == Tool::preferences;
             case Field::te_cell: return t == Tool::text_events;
             case Field::el_cell: return t == Tool::edit_list;
+            case Field::bnc: return t == Tool::bouncer;
             default: return false;
         }
     };
@@ -425,7 +436,7 @@ inline void ask(Model& m, Ask a, std::string title, std::string label, std::stri
         switch (t) {
             case Tool::about: spec(t, "About ircpp", "about", {}, {300, 280}); break;
             case Tool::raw_log: spec(t, std::format("Raw Log ({}) - ircpp", net_name(m, m.tools.raw_server)), "raw-log"); break;
-            case Tool::url_grabber: spec(t, "URL Grabber - ircpp", "url-grabber"); break;
+            case Tool::url_grabber: spec(t, "Links - ircpp", "url-grabber"); break;
             case Tool::mentions: spec(t, "Mentions - ircpp", "mentions"); break;
             case Tool::channel_list:
                 spec(t, std::format("Channel List ({}) - ircpp", net_name(m, m.tools.cl_server)), "channel-list", {}, {560, 360});
@@ -448,6 +459,7 @@ inline void ask(Model& m, Ask a, std::string title, std::string label, std::stri
             case Tool::dcc_chat: spec(t, "DCC Chat List - ircpp", "dcc-chat"); break;
             case Tool::transfers: spec(t, "Uploads and Downloads - ircpp", "file-transfers", {}, {560, 220}); break;
             case Tool::message: spec(t, m.tools.message.title, "", {380, 150}, {300, 130}); break;
+            case Tool::bouncer: spec(t, "Connect to a Bouncer - ircpp", "", {520, 590}, {460, 560}); break;
             case Tool::count_: break;
         }
     }
@@ -525,6 +537,24 @@ inline void ask(Model& m, Ask a, std::string title, std::string label, std::stri
         case Tool::dcc_chat: return dcc_chat_list(u, {}, {});
         case Tool::transfers: return file_transfers(u, {}, -1);
         case Tool::message: return message_dialog(u, "msg", ts.message.text, {{"_OK", true}});
+        case Tool::bouncer: {
+            const BouncerSetup& b = ts.bnc;
+            BouncerForm f{b.kind, b.host, b.user, b.password, b.network, b.tls, b.error, {}};
+            for (int r = 0; r < 4; ++r) {
+                EntryOpts& o = f.entries[static_cast<std::size_t>(r)];
+                o.xs = &ts.bnc_xs[static_cast<std::size_t>(r)];
+                if (m.field == Field::bnc && b.row == r) {
+                    o.focused = true;
+                    o.caret = m.field_caret;
+                    if (m.field_anchor >= 0) {
+                        const std::string& v = r == 0 ? b.host : r == 1 ? b.user : r == 2 ? b.password : b.network;
+                        o.sel_from = m.field_anchor;
+                        o.sel_to = m.field_caret < 0 ? static_cast<int>(v.size()) : m.field_caret;
+                    }
+                }
+            }
+            return bouncer_connect(u, f);
+        }
         case Tool::count_: break;
     }
     return about(u);
@@ -565,6 +595,11 @@ inline void ask(Model& m, Ask a, std::string title, std::string label, std::stri
                 if ((i = btn("about-btn", 3)) >= 0) return h(t, on_button, i);
                 if ((i = btn("about-tab", 3)) >= 0) return h(t, on_cat, i);
                 if (node == node_id("about-link")) return h(t, on_button, 3);
+                break;
+            case Tool::bouncer:
+                if ((i = btn("bnc-btn", 2)) >= 0) return h(t, on_button, i);
+                if ((i = btn("bnc-kind", 3)) >= 0) return h(t, on_cat, i);
+                if (node == node_id("bnc-tls")) return h(t, on_toggle, 0);
                 break;
             case Tool::raw_log: if ((i = btn("raw-btn", 2)) >= 0) return h(t, on_button, i); break;
             case Tool::url_grabber:
@@ -654,6 +689,10 @@ inline void ask(Model& m, Ask a, std::string title, std::string label, std::stri
             case Tool::channel_list: if (node == node_id("cl-find")) return std::pair{Field::cl_find, -1}; break;
             case Tool::text_events: if (node == node_id("te-list-edit")) return std::pair{Field::te_cell, -1}; break;
             case Tool::edit_list: if (node == node_id("el-list-edit")) return std::pair{Field::el_cell, -1}; break;
+            case Tool::bouncer:
+                for (int r = 0; r < 4; ++r)
+                    if (node == node_id("bnc-entry", static_cast<std::size_t>(r))) return std::pair{Field::bnc, r};
+                break;
             case Tool::preferences: {
                 const auto rows = pref_rows(m.tools.prefs);
                 for (std::size_t r = 0; r < rows.size(); ++r)
@@ -675,6 +714,7 @@ inline void ask(Model& m, Ask a, std::string title, std::string label, std::stri
         case Field::pref: return &m.tools.pref_xs;
         case Field::te_cell: return &m.tools.te_xs;
         case Field::el_cell: return &m.tools.el_xs;
+        case Field::bnc: return m.tools.bnc.row >= 0 && m.tools.bnc.row < 4 ? &m.tools.bnc_xs[static_cast<std::size_t>(m.tools.bnc.row)] : nullptr;
         default: return nullptr;
     }
 }
@@ -688,6 +728,7 @@ inline void ask(Model& m, Ask a, std::string title, std::string label, std::stri
         case Field::pref: return Tool::preferences;
         case Field::te_cell: return Tool::text_events;
         case Field::el_cell: return Tool::edit_list;
+        case Field::bnc: return Tool::bouncer;
         default: return std::nullopt;
     }
 }
@@ -896,6 +937,17 @@ inline void set_pref(Model& m, const Setting& r, std::string v, Out& o) {
     apply_prefs(m);
 }
 
+/// A setting by page and label, from anywhere (a menu, a shortcut).
+inline void set_pref_value(Model& m, std::string_view page, std::string_view label, std::string v, Out& o) {
+    o.save = true;
+    const std::string key = pref_key(page, label);
+    auto& vals = m.tools.prefs.values;
+    const auto it = std::ranges::find(vals, key, &std::pair<std::string, std::string>::first);
+    if (it != vals.end()) it->second = std::move(v);
+    else vals.emplace_back(key, std::move(v));
+    apply_prefs(m);
+}
+
 inline void step_spin(std::string& value, int dir, int lo = 0, int hi = 1 << 30) {
     int n = 0;
     std::from_chars(value.data(), value.data() + value.size(), n);
@@ -974,11 +1026,83 @@ inline void answer(Model& m, Out& o) {
     }
 }
 
+/// Connect to a Bouncer: check the form, save it as a network, connect.
+inline void add_bouncer(Model& m, Out& o) {
+    BouncerSetup& b = m.tools.bnc;
+    const auto trim = [](std::string s) {
+        while (!s.empty() && s.front() == ' ') s.erase(s.begin());
+        while (!s.empty() && s.back() == ' ') s.pop_back();
+        return s;
+    };
+    std::string host = trim(b.host);
+    const std::string user = trim(b.user), net = trim(b.network);
+    if (host.starts_with("ircs://")) { host = host.substr(7); b.tls = true; }
+    else if (host.starts_with("irc://")) host = host.substr(6);
+    if (host.empty()) { b.error = "Enter the bouncer's address."; b.row = 0; networks::focus_field(m, Field::bnc, true); b.row = 0; return; }
+    if (user.empty() && b.kind != 2) { b.error = "Enter your bouncer username."; b.row = 1; networks::focus_field(m, Field::bnc, true); b.row = 1; return; }
+    if (b.kind == 1 && net.empty()) { b.error = "ZNC needs the network's name (as set up in ZNC)."; b.row = 3; networks::focus_field(m, Field::bnc, true); b.row = 3; return; }
+    std::uint16_t port = b.tls ? 6697 : 6667;
+    if (const auto colon = host.rfind(':'); colon != std::string::npos && host.find(']') == std::string::npos) {
+        int p = 0;
+        const auto [ptr, ec] = std::from_chars(host.data() + colon + 1, host.data() + host.size(), p);
+        if (ec != std::errc{} || p <= 0 || p > 65535) { b.error = "The port after ':' isn't a number."; return; }
+        port = static_cast<std::uint16_t>(p);
+        host.resize(colon);
+    }
+    core::NetworkConfig n;
+    n.name = net.empty() ? host : net + " (bouncer)";
+    n.host = host;
+    n.port = port;
+    n.tls = b.tls;
+    const std::string login = user + (net.empty() ? "" : "/" + net);
+    switch (b.kind) {
+        case 0: n.sasl_user = login; n.sasl_password = b.password; break;   // soju: SASL PLAIN
+        case 1: n.password = login + ":" + b.password; break;              // ZNC: PASS user/net:pass
+        default: n.password = b.password; if (!user.empty()) { n.user = user; } break;
+    }
+    n.autoconnect = true;
+    // the same bouncer again: update it instead of adding a twin
+    std::size_t at = m.networks.size();
+    for (std::size_t i = 0; i < m.networks.size(); ++i) if (m.networks[i].name == n.name) at = i;
+    if (at == m.networks.size()) m.networks.push_back(n);
+    else m.networks[at] = n;
+    b.error.clear();
+    b.password.clear();
+    close(m, Tool::bouncer);
+    o.save = true;
+    o.connect = at;
+}
+
+/// The Theme dropdown shows the theme under the pointer (or the keys) on
+/// every window while it is open.
+inline void preview_theme(Model& m) {
+    ToolsState& ts = m.tools;
+    if (ts.theme_before.empty()) return;
+    const auto rows = pref_rows(ts.prefs, m.win.menu.mac);
+    if (ts.prefs.open < 0 || ts.prefs.open >= static_cast<int>(rows.size()) || rows[static_cast<std::size_t>(ts.prefs.open)].label != "Theme") return;
+    const auto all = skins();
+    if (ts.prefs.hover >= 0 && ts.prefs.hover < static_cast<int>(all.size())) m.theme = std::string{all[static_cast<std::size_t>(ts.prefs.hover)].id};
+}
+/// Close the open dropdown without a pick: a previewed theme goes back.
+inline void close_dropdown(Model& m) {
+    ToolsState& ts = m.tools;
+    if (!ts.theme_before.empty()) { m.theme = ts.theme_before; ts.theme_before.clear(); }
+    ts.prefs.open = -1;
+}
+
 inline void handle(Model& m, const msg::ToolHit& x, Out& o) {
     ToolsState& ts = m.tools;
     const bool twice = x.count >= 2;
     const auto pick = [&](int& sel, int i) { sel = i; };
     switch (x.tool) {
+        case Tool::bouncer: {
+            BouncerSetup& b = ts.bnc;
+            if (x.part == on_cat) { b.kind = std::clamp(x.i, 0, 2); if (b.kind == 2 && b.row == 3) b.row = 0; break; }
+            if (x.part == on_toggle) { b.tls = !b.tls; break; }
+            if (x.i == 0) { close(m, x.tool); break; }
+            add_bouncer(m, o);
+            break;
+        }
         case Tool::about:
             if (x.part == on_cat) { ts.about_page = std::clamp(x.i, 0, 2); ts.about_scroll.offset = {}; }
             else if (x.i == 3) o.open_urls.emplace_back(ui::website);
@@ -1115,17 +1239,21 @@ inline void handle(Model& m, const msg::ToolHit& x, Out& o) {
             PrefsState& p = ts.prefs;
             p.live = live_prefs(m);
             const auto rows = pref_rows(p, m.win.menu.mac);
-            if (x.part == on_dismiss) { p.open = -1; break; }
+            if (x.part == on_dismiss) { close_dropdown(m); break; }
+            if (x.part == on_preview) { p.hover = x.i; preview_theme(m); break; }
             if (x.part == on_pick) {
                 if (p.open >= 0 && p.open < static_cast<int>(rows.size())) {
                     const Setting& r = rows[static_cast<std::size_t>(p.open)];
                     const auto c = pref_choices(r.label, p.fonts);
-                    if (x.i >= 0 && x.i < static_cast<int>(c.size())) set_pref(m, r, c[static_cast<std::size_t>(x.i)], o);
+                    if (x.i >= 0 && x.i < static_cast<int>(c.size())) {
+                        ts.theme_before.clear();   // the preview becomes the choice
+                        set_pref(m, r, c[static_cast<std::size_t>(x.i)], o);
+                    }
                 }
                 p.open = -1;
                 break;
             }
-            p.open = -1;
+            close_dropdown(m);
             if (x.part == on_close) { close(m, x.tool); o.save = true; break; }
             if (x.part == on_cat) {
                 int k = 0;
@@ -1148,6 +1276,7 @@ inline void handle(Model& m, const msg::ToolHit& x, Out& o) {
                         p.open_at = x.at;
                         const auto it = std::ranges::find(c, r.value);
                         p.hover = it == c.end() ? 0 : static_cast<int>(it - c.begin());
+                        if (r.label == "Theme") ts.theme_before = m.theme.empty() ? std::string{skins()[0].id} : m.theme;
                         if (ScrollState* sc = &m.scrolls["pref-dd"]) { sc->offset = {}; dropdown_reveal(*sc, p.hover, Look::of(m.theme, m.dark).ui_size); }
                     }
                     break;
@@ -1254,11 +1383,12 @@ inline bool key(Model& m, Tool t, Key k, Mods mods, Out& o) {
         const auto rows = pref_rows(p, m.win.menu.mac);
         const int n = p.open < static_cast<int>(rows.size())
             ? static_cast<int>(pref_choices(rows[static_cast<std::size_t>(p.open)].label, p.fonts).size()) : 0;
-        if (k == Key::escape) { p.open = -1; return true; }
+        if (k == Key::escape) { close_dropdown(m); return true; }
         if (k == Key::enter) { handle(m, {t, on_pick, p.hover, 1}, o); return true; }
         if ((k == Key::up || k == Key::down) && n > 0) {
             p.hover = std::clamp(p.hover + (k == Key::down ? 1 : -1), 0, n - 1);
             dropdown_reveal(m.scrolls["pref-dd"], p.hover, Look::of(m.theme, m.dark).ui_size);
+            preview_theme(m);
             return true;
         }
     }
@@ -1284,8 +1414,18 @@ inline bool key(Model& m, Tool t, Key k, Mods mods, Out& o) {
             case Tool::mentions: handle(m, {t, on_row, ts.mention_sel, 2}, o); return true;
             case Tool::message: case Tool::about: close(m, t); return true;
             case Tool::preferences: if (m.field == Field::pref) { networks::focus_field(m, Field::none, false); return true; } return false;
+            case Tool::bouncer: add_bouncer(m, o); return true;
             default: return false;
         }
+    }
+    if (k == Key::tab && t == Tool::bouncer) {
+        BouncerSetup& b = ts.bnc;
+        const int n = b.kind == 2 ? 3 : 4;
+        const int next = ((m.field == Field::bnc ? b.row : -1) + (mods.shift ? n - 1 : 1) + n) % n;
+        b.row = next;
+        networks::focus_field(m, Field::bnc, true);
+        b.row = next;
+        return true;
     }
     if (k == Key::tab && m.field == Field::el_cell) {
         const int next = ts.el.edit_col == 0 ? 1 : 0;

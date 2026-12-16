@@ -55,6 +55,7 @@ struct MenuState {
     bool hide_version = false; ///< irc_hide_version (the Usermenu's toggle)
     std::string theme;         ///< the skin in use (skins() id; empty: the default)
     bool dark = false;         ///< its dark colour scheme
+    bool classic_chat = false; ///< the chat in classic columns, not the modern layout
     std::vector<std::string> user_items;   ///< the Usermenu's own entries (empty: the defaults)
 };
 
@@ -100,16 +101,17 @@ inline std::string acc(const MenuState& s, std::string_view k) {
     std::vector<Menu> menus{
         {"_ircpp", {
             it("_Networks\u2026", a("Ctrl+S")),
-            it("_Preferences\u2026", a("Ctrl+,")),
+            it("Connect to a _Bouncer\u2026"),
+            it("_Settings\u2026", a("Ctrl+,")),
             E::sep(),
-            it("_Close Tab"),
+            it("_Close Tab", a("Ctrl+W")),
             it("_Quit", a("Ctrl+Q")),
         }},
         {"_View", {
-            chk("_Menu Bar", s.menubar, "F9"),
             chk("_Topic Bar", s.topicbar),
             chk("_User List", s.userlist, "F7"),
             chk("Channel _Tabs", !s.tree),
+            chk("_Classic Chat Layout", s.classic_chat),
             E::sep(),
             [&] {
                 // one radio per skin: menu_action finds the skin by its name
@@ -121,36 +123,32 @@ inline std::string acc(const MenuState& s, std::string_view k) {
                     t.sub.push_back(rad(std::string{k.name}, &k == &cur));
                     prev = &k;
                 }
-                t.sub.push_back(E::sep());
-                t.sub.push_back(chk("_Dark", s.dark));
                 return t;
             }(),
+            chk("_Dark Mode", s.dark),
             E::sep(),
+            chk("_Menu Bar", s.menubar, "F9"),
             chk("_Fullscreen", s.fullscreen, "F11"),
         }},
         {"_Server", {
-            it("_Disconnect", {}, s.connected),
-            it("_Reconnect"),
             it("_Join a Channel\u2026", {}, s.connected),
             it("Channel _List"),
             E::sep(),
             chk("Marked _Away", s.away, a("Alt+A")),
+            E::sep(),
+            it("_Reconnect"),
+            it("_Disconnect", {}, s.connected),
         }},
         {"_Usermenu", user_menu(s.hide_version, s.user_items)},
         {"_Window", {
-            it("_Mentions", a("Ctrl+Shift+I")), it("_Friends List"), it("_Ignored Users"), it("_URL Grabber"),
-            it("_Ban List"), it("_Raw Log"),
-            E::sep(),
             it("_Find\u2026", a("Ctrl+F")),
             it("_Jump To\u2026", a("Ctrl+J")),
+            it("_Mentions", a("Ctrl+Shift+I")),
+            it("_Links"),
             E::sep(),
-            it("Reset Marker Line", a("Ctrl+M")),
-            it("Move to Marker Line", a("Ctrl+Shift+M")),
-            it("_Copy Selection", a("Ctrl+Shift+C")),
             it("C_lear Text"),
-            it("Save Text\u2026"),
         }},
-        {"_Help", {it("_Keyboard Shortcuts"), it("_Contents", "F1"), E::sep(), it("_About ircpp")}},
+        {"_Help", {it("_Keyboard Shortcuts"), it("_Documentation", "F1"), E::sep(), it("_About ircpp")}},
     };
     if (!s.usermenu) menus.erase(menus.begin() + 3);
     return menus;

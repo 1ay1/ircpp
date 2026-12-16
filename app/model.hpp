@@ -42,6 +42,7 @@ enum class Field : std::uint8_t {
     pref,                                      ///< a Preferences entry (ToolsState::prefs.edit.row)
     te_cell,                                   ///< a text event's format, edited in place
     el_cell,                                   ///< a cell of a Settings list, edited in place
+    bnc,                                       ///< Connect to a Bouncer's entries (ToolsState::bnc.row)
 };
 
 namespace msg {

@@ -243,6 +243,17 @@ inline void commit_cell(Model& m) {
     if (p.edit.row < 0 || p.edit.row >= static_cast<int>(rows.size())) return {};
     return rows[static_cast<std::size_t>(p.edit.row)].value;
 }
+/// Connect to a Bouncer's entry with the caret.
+[[nodiscard]] inline std::string* bnc_slot(Model& m) {
+    BouncerSetup& b = m.tools.bnc;
+    switch (b.row) {
+        case 0: return &b.host;
+        case 1: return &b.user;
+        case 2: return &b.password;
+        case 3: return &b.network;
+        default: return nullptr;
+    }
+}
 
 /// The text a field edits (nullptr: nothing has the caret).
 [[nodiscard]] inline std::string* text_of(Model& m, Field f) {
@@ -280,6 +291,7 @@ inline void commit_cell(Model& m) {
         case Field::pref:    return pref_slot(m);
         case Field::te_cell: return &m.tools.te.edit_text;
         case Field::el_cell: return &m.tools.el.edit_text;
+        case Field::bnc:     return bnc_slot(m);
         case Field::none:    return nullptr;
     }
     return nullptr;
@@ -309,6 +321,7 @@ inline void commit_cell(Model& m) {
         case Field::pref:    return pref_text(m);
         case Field::te_cell: return m.tools.te.edit_text;
         case Field::el_cell: return m.tools.el.edit_text;
+        case Field::bnc:     { const std::string* s = bnc_slot(const_cast<Model&>(m)); return s ? *s : std::string{}; }
         case Field::none:    return {};
     }
     return {};

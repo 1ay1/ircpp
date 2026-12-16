@@ -31,7 +31,7 @@ namespace ircpp::ui {
 
 /// The default size of each window.
 [[nodiscard]] inline Vec2 window_size(std::string_view which) {
-    if (which == "main") return {960, 620};
+    if (which == "main") return {1120, 720};
     if (which == "network-list") return {360, 540};
     if (which == "network-edit") return {460, 680};
     if (which == "preferences") return {780, 560};
@@ -298,11 +298,12 @@ struct Setting {
         H("Layout"), C("Channels", "Sidebar", "Where your channels are listed"), T("Show user list", true),
         T("Show topic bar", true), T("Compact lists", false, "Tighter rows in the channel and user lists")};
     if (page == "Chat") return {
-        H("Messages"), T("Show joins and parts", true), T("Show nick changes", true),
+        H("Messages"), C("Message layout", "Modern", "Modern groups messages under each sender's name; Classic keeps the IRC columns"),
+        T("Show joins and parts", true), T("Show nick changes", true),
         T("Mark where I stopped reading", true, "A line under the last message you saw"),
         T("Suggest commands as I type /", true),
         H("History"), N("Scrollback", "2000", "lines", "How much of each conversation to keep"),
-        T("Collect links", true, "Keep the links people post in Window \u2192 URL Grabber")};
+        T("Collect links", true, "Keep the links people post in Window \u2192 Links")};
     if (page == "Notifications") return {
         H("Desktop notifications"), T("Notify me", true, "When someone mentions you or writes to you privately"),
         T("Even when ircpp is in front", false),
@@ -320,6 +321,7 @@ struct Setting {
     }
     if (label == "Font") return fonts;
     if (label == "Channels") return {"Sidebar", "Tabs"};
+    if (label == "Message layout") return {"Modern", "Classic"};
     return {};
 }
 

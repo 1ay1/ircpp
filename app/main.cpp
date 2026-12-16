@@ -203,6 +203,10 @@ struct ClientApp {
         if (const auto h = menu_area(m, e.node)) return msg::Hover{h->first, h->second};
         if (const int k = which(e.node, "chat-url", static_cast<int>(m.win.sess.chat.urls.size())); k >= 0)
             return msg::LinkHover{m.win.sess.chat.urls[static_cast<std::size_t>(k)].first};
+        // the pointer over a Settings dropdown's choices (the Theme one previews)
+        if (m.tools.prefs.open >= 0 && tools::is_open(m, Tool::preferences))
+            if (const int i = which(e.node, "pref-dd", 512); i >= 0 && i != m.tools.prefs.hover)
+                return msg::ToolHit{Tool::preferences, tools::on_preview, i, 1};
         return std::nullopt;
     }
     static std::optional<Msg> on(const Model& m, const Left& l) {
@@ -595,9 +599,23 @@ private:
         m.popup_session = s->id;
         const TabKind kind = s->kind == core::Kind::server ? TabKind::server
                            : s->kind == core::Kind::query  ? TabKind::dialog : TabKind::channel;
-        nav::open_popup(m.win, tab_menu(m.win.chans[static_cast<std::size_t>(t.row)].name, kind), t.at);
+        TabOptions o;
+        if (const core::NetworkConfig* n = saved_network(m, s->server)) {
+            o.autoconnect = n->autoconnect;
+            o.autojoin = std::ranges::any_of(n->autojoin, [&](const std::string& a) {
+                return networks::lower(a.substr(0, a.find(' '))) == networks::lower(s->name);
+            });
+        }
+        nav::open_popup(m.win, tab_menu(m.win.chans[static_cast<std::size_t>(t.row)].name, kind, o), t.at);
         m.popup_for = Model::PopupFor::tab;
         return {};
+    }
+    /// The saved network a server was started from (by name).
+    static core::NetworkConfig* saved_network(Model& m, core::ServerId id) {
+        const core::Server* srv = m.client.server(id);
+        if (srv == nullptr) return nullptr;
+        for (core::NetworkConfig& n : m.networks) if (n.name == srv->cfg.name) return &n;
+        return nullptr;
     }
     static Cmd handle(Model& m, msg::ChatMenu c) {
         nav::open_popup(m.win, text_menu(m.win.menu, m.win.sess.chat.has_selection()), c.at);
@@ -644,7 +662,12 @@ private:
         else if (l == "User List") ms.userlist = !ms.userlist;
         else if (l == "User List Buttons" && e.kind == MenuEntry::check) ms.ulist_buttons = !ms.ulist_buttons;
         else if (l == "Mode Buttons") ms.mode_buttons = !ms.mode_buttons;
-        else if (l == "Dark") { m.dark = !m.dark; networks::save(m); }
+        else if (l == "Dark" || l == "Dark Mode") { m.dark = !m.dark; networks::save(m); }
+        else if (l == "Classic Chat Layout") {
+            tools::Out o;
+            tools::set_pref_value(m, "Chat", "Message layout", ms.classic_chat ? "Modern" : "Classic", o);
+            networks::save(m);
+        }
         else if (const auto sk = std::ranges::find(skins(), std::string_view{l}, &Skin::name); sk != skins().end()) {
             m.theme = std::string{sk->id};
             networks::save(m);
@@ -660,9 +683,7 @@ private:
         else if (l == "Fullscreen") { ms.fullscreen = !ms.fullscreen; return Cmd{SetFullscreen{ms.fullscreen}}; }
         // the Server menu
         else if (l == "Channel List") return tool(Tool::channel_list);
-        else if (l.starts_with("Bouncer"))
-            tools::message(m, "Bouncer - ircpp", "ircpp talks to a bouncer like to any server: add it in the Network List, "
-                                                 "with its password under Login method.");
+        else if (l.starts_with("Bouncer") || l.starts_with("Connect to a Bouncer")) return tool(Tool::bouncer);
         // the Usermenu's defaults
         else if (l == "Leave Channel" && s && s->kind == core::Kind::channel) return apply(m, m.client.input(here, "/part", now()));
         else if (l == "Server Links") return apply(m, m.client.input(here, "/quote LINKS", now()));
@@ -690,7 +711,7 @@ private:
         else if (l == "Mentions") return tool(Tool::mentions);
         else if (l == "Plugins and Scripts" || l.starts_with("Load Plugin")) return tool(Tool::plugins);
         else if (l == "Raw Log") return tool(Tool::raw_log);
-        else if (l == "URL Grabber") return tool(Tool::url_grabber);
+        else if (l == "URL Grabber" || l == "Links") return tool(Tool::url_grabber);
         else if (l == "Reset Marker Line") m.client.mark_read(here);
         else if (l == "Move to Marker Line") move_to_marker(m);
         else if (l.starts_with("Save Text")) {
@@ -703,7 +724,7 @@ private:
         else if (l == "Search Previous") search(m, 1);
         else if (l.starts_with("Jump To")) return tool(Tool::jump_to);
         // Help
-        else if (l == "Contents") (void)desktop::open_url("https://github.com/1ay1/ircpp#readme");
+        else if (l == "Contents" || l == "Documentation") (void)desktop::open_url("https://github.com/1ay1/ircpp#readme");
         else if (l == "About" || l == "About ircpp") return tool(Tool::about);
         return {};
     }
@@ -739,6 +760,7 @@ private:
         if (o.focus) focus(m, *o.focus);
         if (!o.insert.empty()) { edit::insert(m.win.sess.input, o.insert); after_edit(m); }
         if (o.save) networks::save(m);
+        if (o.connect && *o.connect < m.networks.size()) { m.netlist_open = false; c = Cmd::batch(std::move(c), connect_network(m, *o.connect)); }
         if (!o.clipboard.empty()) c = Cmd::batch(std::move(c), Cmd{WriteClipboard{std::move(o.clipboard)}});
         if (m.tools.prompt.ask == Ask::search && !tools::is_open(m, Tool::prompt) && !m.tools.prompt.value.empty()) {
             // the prompt just answered a search
@@ -809,6 +831,32 @@ private:
         if (m.popup_for == Model::PopupFor::link) {
             if (l == "Open Link in Browser" || l == "Connect") return open_link(m, m.popup_url);
             if (l == "Copy Selected Link") return Cmd{WriteClipboard{m.popup_url}};
+            return {};
+        }
+        // the tab menu
+        if (m.popup_for == Model::PopupFor::tab && m.popup_session != core::SessionId{}) {
+            const core::Session* s = m.client.session(m.popup_session);
+            if (s == nullptr) return {};
+            const auto tool_here = [&](Tool t) { focus(m, s->id); return handle(m, msg::OpenTool{t}); };
+            if (l.starts_with("Ban List")) return tool_here(Tool::ban_list);
+            if (l.starts_with("Channel List")) return tool_here(Tool::channel_list);
+            if (l.starts_with("Friends")) return tool_here(Tool::friends);
+            if (l.starts_with("Ignored Users")) return tool_here(Tool::ignore_list);
+            if (l.starts_with("Raw Log")) return tool_here(Tool::raw_log);
+            if (l == "Leave Channel" || l == "Close") return apply(m, m.client.close(s->id, now()));
+            if (l == "Reconnect") return apply(m, m.client.connect(s->server, now()));
+            if (l == "Disconnect") return apply(m, m.client.disconnect(s->server, {}, now()));
+            if (l == "Clear Text") { m.client.clear(s->id); return {}; }
+            if (l == "User Info (WhoIs)") return apply(m, m.client.input(s->id, "/whois " + s->name, now()));
+            if (core::NetworkConfig* nc = saved_network(m, s->server)) {
+                if (l == "Connect on Startup") { nc->autoconnect = !nc->autoconnect; networks::save(m); }
+                if (l == "Join on Connect") {
+                    const auto same = [&](const std::string& a) { return networks::lower(a.substr(0, a.find(' '))) == networks::lower(s->name); };
+                    if (std::ranges::any_of(nc->autojoin, same)) std::erase_if(nc->autojoin, same);
+                    else nc->autojoin.push_back(s->name);
+                    networks::save(m);
+                }
+            }
             return {};
         }
         if (l == "Open Dialog Window") return run("/query " + n);
@@ -1071,6 +1119,7 @@ private:
         if (m.field == Field::rename) finish_rename(m);
         const auto sel = networks::network_at(m, m.netlist.selected);
         switch (b.i) {
+            case 5: return handle(m, msg::OpenTool{Tool::bouncer});   // Bouncer...
             case 0: {   // Add: a new network, named in place
                 core::NetworkConfig n;
                 n.name = "New Network";
@@ -1124,8 +1173,13 @@ private:
             networks::focus_field(m, Field::none, false);   // another row: a fresh caret
             m.tools.prefs.edit.row = p.row;
         }
+        if (p.field == Field::bnc && m.tools.bnc.row != p.row) {
+            networks::focus_field(m, Field::none, false);
+            m.tools.bnc.row = p.row;
+        }
         (void)handle(m, msg::FocusField{p.field});
         if (p.field == Field::pref) m.tools.prefs.edit.row = p.row;
+        if (p.field == Field::bnc) m.tools.bnc.row = p.row;
         const std::vector<float>* xs = field_xs(m, p.field);
         (void)networks::edit_field(m, false, [&](InputState& in) {
             if (xs != nullptr) in.xs = *xs;
@@ -1152,6 +1206,7 @@ private:
                 return &m.netedit.xs[static_cast<std::size_t>(static_cast<int>(f) - static_cast<int>(Field::ne_nick))];
             case Field::ne_cell: return &m.netedit.xs[5];
             case Field::jump: case Field::prompt: case Field::cl_find: case Field::pref: case Field::te_cell: case Field::el_cell:
+            case Field::bnc:
                 return tools::xs_of(m, f);
             case Field::none: return nullptr;
         }
@@ -1799,9 +1854,97 @@ int self_check(AppConfig cfg) {
             in(window_of(Tool::preferences), spin_arrow("pref", true, static_cast<std::size_t>(row_of("Text size"))));
             ok(M().prefs.text_size == size_was + 1, "the text size stepper grows the chat text");
             in(window_of(Tool::preferences), spin_arrow("pref", false, static_cast<std::size_t>(row_of("Text size"))));
+
+            // every setting on every page changes what it says it does
+            const auto state = [&] {
+                const Model& mm = M();
+                const auto has = [&](core::Ev e) { return std::ranges::contains(mm.client.muted, e); };
+                return std::format("{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", mm.theme, mm.dark, mm.prefs.stamp,
+                                   mm.prefs.color_nicks, mm.win.menu.userlist, mm.win.menu.topicbar, mm.prefs.compact,
+                                   has(core::Ev::join), has(core::Ev::change_nick), mm.prefs.show_marker, mm.cmd_hints,
+                                   mm.client.grab_urls, mm.notifications, mm.notify_when_focused, mm.win.menu.tree,
+                                   mm.prefs.chat_style, mm.prefs.chat_font, mm.prefs.text_size, mm.client.scrollback,
+                                   mm.client.highlight_words.size());
+            };
+            int cat = 0, dead = 0;
+            for (const auto& [group, pages] : pref_categories())
+                for (const auto& page : pages) {
+                    app.send(msg::ToolHit{Tool::preferences, tools::on_cat, cat++, 1});
+                    const auto rows = pref_rows(M().tools.prefs);
+                    for (std::size_t r = 0; r < rows.size(); ++r) {
+                        const Setting& row = rows[r];
+                        const std::string before = state();
+                        const int i = static_cast<int>(r);
+                        switch (row.kind) {
+                            case Setting::toggle:
+                                app.send(msg::ToolHit{Tool::preferences, tools::on_pref, i, 1});
+                                if (state() == before) { ++dead; std::printf("  (no effect: %s/%s)\n", page.c_str(), row.label.c_str()); }
+                                app.send(msg::ToolHit{Tool::preferences, tools::on_pref, i, 1});
+                                break;
+                            case Setting::spin:
+                                app.send(msg::ToolHit{Tool::preferences, tools::on_spin_up, i, 1});
+                                if (state() == before) { ++dead; std::printf("  (no effect: %s/%s)\n", page.c_str(), row.label.c_str()); }
+                                app.send(msg::ToolHit{Tool::preferences, tools::on_spin_down, i, 1});
+                                break;
+                            case Setting::combo_: {
+                                const auto choices = pref_choices(row.label, M().tools.prefs.fonts);
+                                if (choices.size() < 2) break;
+                                const auto at = std::ranges::find(choices, row.value);
+                                const int was = at == choices.end() ? 0 : static_cast<int>(at - choices.begin());
+                                app.send(msg::ToolHit{Tool::preferences, tools::on_pref, i, 1});
+                                app.send(msg::ToolHit{Tool::preferences, tools::on_pick, was == 0 ? 1 : 0, 1});
+                                if (state() == before) { ++dead; std::printf("  (no effect: %s/%s)\n", page.c_str(), row.label.c_str()); }
+                                app.send(msg::ToolHit{Tool::preferences, tools::on_pref, i, 1});
+                                app.send(msg::ToolHit{Tool::preferences, tools::on_pick, was, 1});
+                                break;
+                            }
+                            default: break;
+                        }
+                    }
+                }
+            ok(dead == 0, "every switch, stepper and dropdown in Settings changes something");
+            // the Theme dropdown previews as the keys move, and Esc puts it back
+            app.send(msg::ToolHit{Tool::preferences, tools::on_cat, 0, 1});
+            const std::string theme_was = M().theme;
+            app.send(msg::ToolHit{Tool::preferences, tools::on_pref, row_of("Theme"), 1});
+            if (auto* sw = app.host().child_window(window_of(Tool::preferences))) {
+                sw->press_key(Key::down, Mods{});
+                sw->press_key(Key::down, Mods{});
+                app.tick();
+                ok(M().theme != theme_was && M().tools.prefs.open >= 0, "moving through Theme shows each theme live");
+                sw->press_key(Key::escape, Mods{});
+                app.tick();
+                ok(M().theme == theme_was && M().tools.prefs.open < 0, "Esc closes it and the theme goes back");
+            }
         }
         in(window_of(Tool::preferences), node_id("pref-close"));
         ok(!tools::is_open(M(), Tool::preferences), "Done closes Settings");
+
+        // Connect to a Bouncer: type the form, Enter adds the network and connects
+        app.send(msg::OpenTool{Tool::bouncer});
+        ok(tools::is_open(M(), Tool::bouncer) && M().field == Field::bnc && M().tools.bnc.row == 0, "the bouncer form opens on Address");
+        if (auto* bw = app.host().child_window(window_of(Tool::bouncer))) {
+            bw->press_key(Key::enter, Mods{});
+            app.tick();
+            ok(tools::is_open(M(), Tool::bouncer) && !M().tools.bnc.error.empty(), "an empty form says what's missing");
+            for (const char* t : {"127.0.0.1:1", "me", "secret", "libera"}) {
+                bw->type(t);
+                bw->press_key(Key::tab, Mods{});
+                app.tick();
+            }
+            const std::size_t nets_before = M().networks.size();
+            bw->press_key(Key::enter, Mods{});
+            app.tick();
+            ok(!tools::is_open(M(), Tool::bouncer) && M().networks.size() == nets_before + 1, "Enter adds the bouncer as a network");
+            const core::NetworkConfig& b = M().networks.back();
+            ok(b.host == "127.0.0.1" && b.port == 1 && b.sasl_user == "me/libera" && b.sasl_password == "secret",
+               "soju: SASL as user/network, the port from the address");
+            app.send(msg::OpenTool{Tool::bouncer});
+            app.send(msg::ToolHit{Tool::bouncer, tools::on_cat, 1, 1});
+            app.send(msg::ToolHit{Tool::bouncer, tools::on_button, 1, 1});
+            ok(M().networks.back().password.starts_with("me/libera:") && M().networks.back().sasl_user.empty(),
+               "ZNC: PASS user/network:password");
+        }
 
         app.send(msg::OpenTool{Tool::ignore_list});
         in(window_of(Tool::ignore_list), node_id("ig-btn", 0));
@@ -1925,7 +2068,7 @@ int main(int argc, char** argv) {
 
     std::string png, connect, nick, join, probe_host;
     bool demo = false, headless = false, dark = false, plain = false;
-    Vec2 size{900, 600};
+    Vec2 size = window_size("main");
     float dpi = 2.0f;
     for (int i = 1; i < argc; ++i) {
         const std::string_view a = argv[i];

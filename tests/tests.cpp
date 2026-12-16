@@ -119,8 +119,9 @@ int main() {
         ok(cm[2].label == "Focus Channel" && cm.back().on, "a joined channel: Focus, Part, Cycle, Autojoin ticked");
         ok(chan_menu("#x", false, false, false)[2].label == "Join Channel", "not joined: Join Channel");
         const auto tm = tab_menu("#x", TabKind::channel);
-        ok(tm[0].markup == MenuEntry::heading && tm[3].sub.size() == 4, "tab menu: blue heading, four Settings for a channel");
-        ok(tab_menu("net", TabKind::server)[3].sub.size() == 2, "two Settings for a server");
+        ok(tm[0].markup == MenuEntry::heading && tm[2].label.starts_with("Ban List") && tm.back().label == "Leave Channel",
+           "tab menu: heading, Ban List, Leave Channel last");
+        ok(tab_menu("net", TabKind::server)[2].label.starts_with("Channel List"), "a server's tab menu starts with Channel List");
         const auto im = input_menu(false, "teh", {"the"});
         ok(im[0].label == "Spelling Suggestions" && !im[2].sensitive, "input menu: suggestions, Cut greyed without a selection");
         ok(im.back().sub[5].sub[3].swatch == 3, "Colors 0-7 are swatches");

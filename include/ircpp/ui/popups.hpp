@@ -66,28 +66,43 @@ struct TabOptions {
 
 enum class TabKind { channel, server, dialog, utility };
 
-/// A tab's (or tree row's) menu.
+/// A tab's (or tree row's) menu: only things that do something.
 [[nodiscard]] inline std::vector<MenuEntry> tab_menu(std::string_view name, TabKind kind, const TabOptions& o = {}) {
     using E = MenuEntry;
-    const auto chk = [](std::string l, bool on) { return E{E::check, std::move(l), {}, on}; };
-    if (kind == TabKind::utility) return {E{E::item, "_Detach"}, E{E::item, "_Close"}};
+    const auto it = [](std::string l) { return E{E::item, std::move(l)}; };
     E head{E::item, name.empty() ? std::string{"<none>"} : std::string{name}};
     head.markup = E::heading;
-    std::vector<E> settings{chk("_Log to Disk", o.log), chk("_Reload Scrollback", o.scrollback)};
-    if (kind == TabKind::channel) {
-        settings.push_back(chk("Strip _Colors", o.strip_colors));
-        settings.push_back(chk("_Hide Join/Part Messages", o.hide_joins));
+    std::vector<E> m{std::move(head), E::sep()};
+    switch (kind) {
+        case TabKind::channel:
+            m.push_back(it("Ban List\u2026"));
+            m.push_back(E{E::check, "Join on Connect", {}, o.autojoin});
+            m.push_back(E::sep());
+            m.push_back(it("Clear Text"));
+            m.push_back(it("Leave Channel"));
+            break;
+        case TabKind::server:
+            m.push_back(it("Channel List\u2026"));
+            m.push_back(it("Friends\u2026"));
+            m.push_back(it("Ignored Users\u2026"));
+            m.push_back(it("Raw Log\u2026"));
+            m.push_back(E::sep());
+            m.push_back(E{E::check, "Connect on Startup", {}, o.autoconnect});
+            m.push_back(it("Reconnect"));
+            m.push_back(it("Disconnect"));
+            m.push_back(E::sep());
+            m.push_back(it("Close"));
+            break;
+        case TabKind::dialog:
+            m.push_back(it("User Info (WhoIs)"));
+            m.push_back(it("Clear Text"));
+            m.push_back(E::sep());
+            m.push_back(it("Close"));
+            break;
+        case TabKind::utility:
+            m.push_back(it("Close"));
+            break;
     }
-    std::vector<E> m{std::move(head), E::sep(),
-                     E{E::submenu, "_Extra Alerts", {}, false, true,
-                       {chk("Show Notifications", o.notify), chk("Beep on _Message", o.beep),
-                        chk("Blink Tray _Icon", o.tray), chk("Blink Task _Bar", o.taskbar)}},
-                     E{E::submenu, "_Settings", {}, false, true, std::move(settings)},
-                     E::sep()};
-    if (kind == TabKind::channel) m.push_back(chk("_Autojoin", o.autojoin));
-    if (kind == TabKind::server) m.push_back(chk("_Auto-Connect", o.autoconnect));
-    m.push_back(E{E::item, "_Detach"});
-    m.push_back(E{E::item, "_Close"});
     return m;
 }
 

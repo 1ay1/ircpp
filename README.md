@@ -57,24 +57,35 @@ Settings and networks are saved in
 - the Network List and Edit Network: your nicks, the networks (add, rename,
   remove, sort, favourites, filter), each network's server, TLS, autojoin
   channels with keys, connect commands, identity and password, auto-connect
+- the chat in two layouts (Settings → Chat → Message layout, or View → Classic
+  Chat Layout): **Modern** groups messages under each sender (an avatar with
+  their initial in their colour, the nick, an op/voice badge, the time), shows
+  joins, parts and other events as quiet one-liners, days as a centred pill and
+  the marker as a NEW line; **Classic** keeps the IRC columns
 - **Settings** (Ctrl+,): three pages of cards (Appearance, Chat, Notifications)
   with switches, dropdowns and steppers, applied as you change them: the theme
-  and dark mode, the chat font (every installed monospace family) and its size,
+  (previewed live as you move through the list; Esc puts it back) and dark
+  mode, the chat font (every installed monospace family) and its size,
   timestamps, nick colours, the sidebar or tabs, the user list and topic bar,
-  joins/parts and nick changes, the marker line, command suggestions,
-  scrollback, link collecting, desktop notifications, extra highlight words
-- every menu does something. The windows they open are live:
+  the message layout, joins/parts and nick changes, the marker line, command
+  suggestions, scrollback, link collecting, desktop notifications, extra
+  highlight words. The self-check flips every one and checks it took effect.
+- **Connect to a Bouncer** (ircpp menu, or Bouncer… in Networks): soju, ZNC or
+  another bouncer, address (with :port), TLS, username, password and network;
+  it says how it will log in (SASL user/network for soju, PASS
+  user/network:password for ZNC), saves the network and connects
+- the menus keep to what people use: **Window** has Find (Ctrl+F, Ctrl+G /
+  Ctrl+Shift+G), Jump To (Ctrl+J), Mentions, Links and Clear Text; a tab's
+  right-click menu has the rest where it belongs: the **Ban List** and "Join on
+  Connect" on a channel; the **Channel List**, **Friends**, **Ignored Users**,
+  the **Raw Log**, "Connect on Startup", Reconnect and Disconnect on a server
   - **Channel List** (LIST, filtered by name, topic and user count, sortable,
     double-click joins, Save List)
   - **Ban List** (bans, exceptions, invites, quiets; Remove, Crop, Clear and Refresh
     send the MODE lines, batched to the server's MODES)
-  - **Ignored Users** and `/ignore` `/unignore` (masks, per kind toggles, counts of
-    what was dropped)
-  - **Friends List** and `/notify` (MONITOR where the server has it, ISON otherwise)
-  - **Mentions**, the **URL Grabber** (double-click opens, Copy, Save As), the
-    **Raw Log** (every line in and out, per network, Save As)
-  - **Jump To** (Ctrl+J, fuzzy), **Find** (Ctrl+F, Ctrl+G / Ctrl+Shift+G),
-    Reset/Move to Marker Line, Save Text
+  - **Ignored Users** and `/ignore` `/unignore`; **Friends** and `/notify`
+    (MONITOR where the server has it, ISON otherwise)
+  - **Mentions**, **Links** (double-click opens, Copy, Save As), the **Raw Log**
   - **Keyboard Shortcuts**, Fullscreen (F11), **About** (the logo, the link,
     Credits and the License)
 

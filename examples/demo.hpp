@@ -776,6 +776,7 @@ inline const std::vector<Scene>& scenes() {
         {"about", {380, 400}, "About ircpp"},
         {"about-credits", {380, 400}, "About ircpp: Credits"},
         {"about-license", {380, 400}, "About ircpp: License"},
+        {"bouncer-connect", {520, 590}, "Connect to a Bouncer"},
         {"message", {420, 160}, "a message dialog"},
         {"confirm", {420, 150}, "a confirm dialog (destructive)"},
         {"main-sidetabs", {960, 600}, "tabs down the left side"},
@@ -1016,6 +1017,11 @@ inline Node scene_view(const Ui& u, const State& st, std::string_view name) {
     if (name == "ignore-list") return ignore_list(u, st.ignores, 0, {12, 4, 1, 3, 0});
     if (name == "about") return about(u);
     if (name == "about-credits") return about(u, 1);
+    if (name == "bouncer-connect") {
+        BouncerForm f{0, "bnc.example.net:6697", "ayush", "hunter2", "libera", true, {}, {}};
+        f.entries[1].focused = true;
+        return bouncer_connect(u, f);
+    }
     if (name == "about-license") { static ScrollState sc; return about(u, 2, &sc); }
     if (name == "message")
         return message_dialog(u, "msg", "Unknown command. Try /help.", {{"_OK", true}});

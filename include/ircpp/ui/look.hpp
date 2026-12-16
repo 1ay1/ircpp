@@ -61,6 +61,7 @@ struct Prefs {
     float pane_right  = 100;   ///< gui_pane_right_size
     float text_size   = 13;    ///< the chat font's size (logical px)
     std::string chat_font;     ///< the chat font family ("": the platform's monospace)
+    int   chat_style  = 1;     ///< 0: classic columns, 1: modern (grouped messages, avatars)
 };
 
 struct Look {

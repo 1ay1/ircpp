@@ -24,7 +24,7 @@ using namespace ircpp::ui;
 enum class Tool : std::uint8_t {
     about, raw_log, url_grabber, mentions, channel_list, ban_list, friends, ignore_list,
     jump_to, char_chart, prompt, preferences, text_events, keys, edit_list, plugins, dcc_chat, transfers,
-    message,
+    message, bouncer,
     count_
 };
 
@@ -48,6 +48,16 @@ struct PromptState {
 /// A message box: one text, an OK.
 struct MessageState {
     std::string title, text;
+};
+
+/// "Connect to a Bouncer": what kind, where, who.
+struct BouncerSetup {
+    int         kind = 0;          ///< 0 soju, 1 ZNC, 2 another bouncer
+    std::string host;              ///< "bnc.example.net" or "bnc.example.net:6697"
+    std::string user, password, network;
+    bool        tls = true;
+    int         row = -1;          ///< the entry with the caret (0 host, 1 user, 2 password, 3 network)
+    std::string error;             ///< what's missing, after Connect
 };
 
 /// One protocol line, for the Raw Log.
@@ -104,6 +114,10 @@ struct ToolsState {
 
     // Preferences
     PrefsState prefs{};
+    std::string theme_before;   ///< the theme a Theme dropdown preview will go back to (empty: none)
+
+    // Connect to a Bouncer
+    BouncerSetup bnc{};
 
     // Text Events, Keyboard Shortcuts
     TextEventsState te{};
@@ -116,6 +130,7 @@ struct ToolsState {
 
     // written by the views: the caret positions of the tools' entries
     mutable std::vector<float> jump_xs, prompt_xs, cl_xs, pref_xs, te_xs, el_xs;
+    mutable std::array<std::vector<float>, 4> bnc_xs{};
 };
 
 }  // namespace ircpp::app

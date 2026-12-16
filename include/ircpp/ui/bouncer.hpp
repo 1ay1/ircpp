@@ -13,7 +13,9 @@
 
 #include "dialog.hpp"
 #include "listview.hpp"
+#include "logo.hpp"
 
+#include <array>
 #include <string>
 #include <vector>
 
@@ -353,6 +355,79 @@ struct BouncerWindowState {
               h(spacer(), node(button(u, "ba-btn", "Ca_ncel", {.min_width = 85}, 0)),
                 node(button(u, "ba-btn", "A_dd", {.is_default = true, .sensitive = !addr.empty(), .min_width = 85}, 1))) | gap(6))
             | gap(8) | pad(12) | fill_both() | bg(k.bg)).build();
+}
+
+// ── Connect to a Bouncer ──────────────────────────────────────────────────────
+
+/// What the bouncer form shows.
+struct BouncerForm {
+    int kind = 0;                         ///< 0 soju, 1 ZNC, 2 another bouncer
+    std::string host, user, password, network;
+    bool tls = true;
+    std::string error;
+    std::array<EntryOpts, 4> entries{};   ///< the caret and its positions, per entry
+};
+
+/// How a bouncer of `kind` will be logged into, in words.
+[[nodiscard]] inline std::string bouncer_login_note(int kind, std::string_view user, std::string_view network) {
+    const std::string who = user.empty() ? std::string{"you"} : std::string{user};
+    const std::string net = network.empty() ? std::string{} : "/" + std::string{network};
+    switch (kind) {
+        case 0: return "Signs in with SASL as " + who + net + ". Leave Network empty to see every network soju keeps for you.";
+        case 1: return "Sends PASS " + who + net + ":\u2022\u2022\u2022\u2022 \u2014 ZNC picks the network from it.";
+        default: return "Sends the password with PASS, as most bouncers expect.";
+    }
+}
+
+/// "Connect to a Bouncer": the kind as a segmented control ("bnc-kind"
+/// 0..2), the address, TLS ("bnc-tls"), the login (entries "bnc-entry"
+/// 0..3: address, user, password, network), then Cancel / Add and Connect
+/// ("bnc-btn" 0, 1).
+[[nodiscard]] inline Node bouncer_connect(const Ui& u, const BouncerForm& f) {
+    const Look& L = u.L;
+    const Chrome& k = L.ui;
+    const Rgb dim = k.fg.fade(0.6f);
+    const float small = std::round(L.ui_size * 0.88f);
+    const Rgb card_bg = L.gtk2() ? k.base : paint::raised(L);
+    const Rgb rule = L.modern() ? paint::hair(L, 0.08f) : k.borders.fade(0.5f);
+    const auto ent = [&](int i, const std::string& v, std::string ph, bool password = false) {
+        EntryOpts o = f.entries[static_cast<std::size_t>(i)];
+        o.placeholder = std::move(ph);
+        o.password = password;
+        o.width = 240;
+        return entry(u, "bnc-entry", v, o, static_cast<std::size_t>(i));
+    };
+    std::vector<Node> rows;
+    const auto row = [&](std::string_view label_, Node control) {
+        if (!rows.empty()) rows.push_back((h(box() | height(1) | grow() | bg(rule)) | pad(0, 0, 0, 14) | fill_width()).build());
+        rows.push_back((h(label_c(u, label_, k.fg) | grow(1, 1) | min_size(0, 0), node(std::move(control)))
+                        | gap(16) | align(Align::center) | pad(8, 14) | min_size(0, 46) | fill_width()).build());
+    };
+    row("Address", ent(0, f.host, "bnc.example.net:6697"));
+    row("Secure connection (TLS)", switch_(u, "bnc-tls", f.tls));
+    row("Username", ent(1, f.user, "your bouncer login"));
+    row("Password", ent(2, f.password, "", true));
+    if (f.kind != 2) row("Network", ent(3, f.network, f.kind == 0 ? "optional, e.g. libera" : "e.g. libera"));
+    Node card = (v_list(std::move(rows)) | fill_width() | radius(L.modern() ? 10.0f : L.skin->radius) | bg(card_bg)
+                 | border(1, L.modern() ? paint::hair(L, 0.1f) : k.borders) | clip).build();
+
+    Node head = (h(node(logo(44)),
+                   v(text<"Connect to a bouncer"> | font(L.ui_size * 1.3f) | bold | fg(k.fg),
+                     text<"A bouncer stays on IRC for you, so nothing is missed while you're away."> | font(small) | fg(dim) | wrap_text)
+                       | gap(3) | grow(1, 1) | min_size(0, 0))
+                 | gap(12) | align(Align::center) | fill_width()).build();
+    std::vector<Node> col;
+    col.push_back(std::move(head));
+    col.push_back((h(node(notebook_tabs(u, "bnc-kind", {"soju", "ZNC", "Other"}, static_cast<std::size_t>(f.kind)))) | fill_width()).build());
+    col.push_back(std::move(card));
+    col.push_back(Node(text_owned(bouncer_login_note(f.kind, f.user, f.network)) | font(small) | fg(dim) | wrap_text | margin(0, 4)));
+    if (!f.error.empty())
+        col.push_back(Node(text_owned(f.error) | font(small) | bold | fg(k.destructive) | wrap_text | margin(0, 4)));
+    col.push_back(spacer());
+    col.push_back((h(spacer(), node(button(u, "bnc-btn", "Cancel", {.min_width = 88}, 0)),
+                     node(button(u, "bnc-btn", "Add and Connect", {.is_default = true, .min_width = 130}, 1)))
+                   | gap(8) | fill_width()).build());
+    return (v_list(std::move(col), 12) | pad(18, 20) | fill_both() | bg(k.bg)).build();
 }
 
 }  // namespace ircpp::ui

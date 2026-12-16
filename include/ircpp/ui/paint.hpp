@@ -94,7 +94,7 @@ enum class State { normal, hover, pressed, insensitive };
     const Chrome& k = L.ui;
     if (L.modern()) {
         auto b = node(std::move(n)) | radius(square ? L.skin->radius + 2 : L.skin->radius) | bg(sensitive ? fill : mix(fill, k.bg, 0.6f))
-               | border(1, focus ? k.selected_bg : hair(L, square ? 0.12f : 0.16f));
+               | border(1, focus ? k.selected_bg : hair(L, square ? 0.08f : 0.16f));
         if (focus) return Node(std::move(b) | shadow(4, k.selected_bg.fade(0.35f), {0, 0}));
         return Node(std::move(b));
     }

@@ -474,10 +474,13 @@ namespace detail {
                 }
                 break;
             }
-            default:
-                s.body_dy[i] = 4;
-                heights[i] = lh * static_cast<float>(rows) + 8;
+            default: {
+                // runs of events (a MOTD, joins and parts) sit close together
+                const bool run = i > 0 && shapes[i - 1].kind != LineShape::message && shapes[i - 1].kind != LineShape::day;
+                s.body_dy[i] = run ? 1.0f : 6.0f;
+                heights[i] = lh * static_cast<float>(rows) + (run ? 2.0f : 9.0f);
                 break;
+            }
         }
         if (marker_shown && static_cast<int>(i) == s.marker_after) heights[i] += 9;
         total += heights[i];
@@ -549,12 +552,16 @@ namespace detail {
                 if (L.prefs.stamp) head.push_back(Node(text_owned(l.stamp) | font(small) | fg(dim)));
                 column.push_back((h_list(std::move(head), 7) | align(Align::center) | height(head_h)).build());
             } else if (sh.kind != LineShape::message) {
-                // events: a small mark in the avatar column, the line itself quieter
+                // events: joins, parts and actions get a small mark in the avatar
+                // column; server text (a MOTD, notices) none, just quieter
                 const bool join = sp.left.find("-->") != std::string::npos, part = sp.left.find("<--") != std::string::npos;
-                const Rgb mark_ink = join ? L.pal[3] : part ? L.pal[4] : sh.kind == LineShape::action ? L.ui.selected_bg : dim;
-                const char* glyph = join ? "\u2192" : part ? "\u2190" : sh.kind == LineShape::action ? "\u2731" : "\u2022";
-                gutter = (h(text_owned(glyph) | font(L.ui_size) | fg(mark_ink)) | center | size(av, lh)).build();
-                body = (node(std::move(body)) | opacity(sh.kind == LineShape::action ? 1.0f : 0.78f)).build();
+                const bool act = sh.kind == LineShape::action;
+                if (join || part || act) {
+                    const Rgb mark_ink = join ? L.pal[3] : part ? L.pal[4] : L.ui.selected_bg;
+                    const char* glyph = join ? "\u2192" : part ? "\u2190" : "\u2731";
+                    gutter = (h(text_owned(glyph) | font(L.ui_size) | fg(mark_ink)) | center | size(av, lh)).build();
+                }
+                body = (node(std::move(body)) | opacity(act ? 1.0f : join || part ? 0.78f : 0.9f)).build();
             }
             column.push_back(std::move(body));
             Node col = (v_list(std::move(column)) | align(Align::start)).build();

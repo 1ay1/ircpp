@@ -159,7 +159,7 @@ namespace detail {
     const auto id64 = detail::nid(id, i);
     const bool focus = o.focused || (o.sensitive && u.focused(id64));
     const bool is_input = o.input_style && L.prefs.input_style;
-    const Rgb bgc = is_input ? L.pal.bg() : L.ui.base;
+    const Rgb bgc = is_input ? (L.modern() ? mix(L.pal.bg(), L.pal.fg(), 0.035f) : L.pal.bg()) : L.ui.base;
     const Rgb ink = !o.sensitive ? L.ui.dim : is_input ? L.pal.fg() : L.ui.text;
     const float fs = is_input ? L.text_size : L.ui_size;
 

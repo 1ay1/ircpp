@@ -95,13 +95,17 @@ struct InputState {
     float used = 0;   // what the nick button and icon take
     if (L.prefs.input_nick) {
         // the mode icon sits before the button (gui_input_icon), the nick in it
-        if (L.prefs.input_icon && s.prefix != Prefix::none) { row.push_back(ulist_icon(s.prefix)); used += 19; }
-        Node face = button_face(u, Node(label_c(u, s.nick, s.away ? L.pal[COL_AWAY] : L.ui.fg)), u.hov(id_nick), u.prs(id_nick),
-                                {.pad_x = 4, .pad_y = 1, .min_height = 20});
+        if (L.prefs.input_icon && s.prefix != Prefix::none && !L.modern()) { row.push_back(ulist_icon(s.prefix)); used += 19; }
+        Node face = L.modern()
+            ? (h(label_c(u, s.nick, s.away ? L.pal[COL_AWAY] : L.pal.fg().fade(0.85f)) | bold)
+               | center | pad(0, 12) | height(L.skin->control_h + 6) | radius(L.skin->radius + 2)
+               | bg(u.hov(id_nick) ? mix(L.pal.bg(), L.pal.fg(), 0.1f) : mix(L.pal.bg(), L.pal.fg(), 0.055f))).build()
+            : button_face(u, Node(label_c(u, s.nick, s.away ? L.pal[COL_AWAY] : L.ui.fg)), u.hov(id_nick), u.prs(id_nick),
+                          {.pad_x = 4, .pad_y = 1, .min_height = 20});
         face.style().id = node_id(id_nick);
         face.style().cursor = CursorShape::arrow;
         row.push_back(std::move(face));
-        used += std::ceil(u.advance(s.nick, L.ui_size, false)) + 8 + 3;
+        used += std::ceil(u.advance(s.nick, L.ui_size, false)) + (L.modern() ? 24.0f + 8.0f : 8.0f + 3.0f);
     }
     // where every byte boundary lands, then a scroll that keeps the caret in view
     const bool mono_font = L.prefs.input_style;
@@ -136,7 +140,7 @@ struct InputState {
                                         .sel_from = s.has_selection() ? s.sel_anchor : -1, .sel_to = s.caret_at(),
                                         .shift = s.shift, .caret_on = s.caret_on, .misspelled = s.misspelled}));
     std::vector<Node> col;
-    col.push_back((h_list(std::move(row), 3) | align(Align::center) | fill_width()).build());
+    col.push_back((h_list(std::move(row), L.modern() ? 8.0f : 3.0f) | align(Align::center) | fill_width()).build());
     if (!s.typing.empty())
         col.push_back((node(Node(dim_label(u, s.typing) | font(L.ui_size * 0.92f))) | pad(0, 2)).build());
     return (v_list(std::move(col), 1) | fill_width()).build();

@@ -213,8 +213,11 @@ namespace detail {
     const float input_h = (modern ? L.skin->control_h + 18 : 24.0f) + (sv.input.typing.empty() ? 0.0f : std::round(L.ui_size * 1.25f) + 1);
     std::vector<Node> layers;
     layers.push_back(std::move(column));
-    layers.push_back((v(spacer(), node(cmd_popup(u, "cmd", sv.cmd, 520)), strut(input_h + 3))
-                      | pad(0, 0, 0, (modern ? 10.0f : 0.0f) + (L.prefs.input_nick ? std::round(u.advance(sv.input.nick, L.ui_size, false)) + 11 : 0.0f))
+    const float nick_w = L.prefs.input_nick ? std::round(u.advance(sv.input.nick, L.ui_size, false)) + (modern ? 32.0f : 11.0f) : 0.0f;
+    const float left_pad = (modern ? 10.0f : 0.0f) + nick_w;
+    const float room = std::max(width_px - left_pad - (modern ? 14.0f : 4.0f), 300.0f);
+    layers.push_back((v(spacer(), node(cmd_popup(u, "cmd", sv.cmd, std::min(room, 820.0f))), strut(input_h + (modern ? 6.0f : 3.0f)))
+                      | pad(0, 0, 0, left_pad)
                       | size(pct(100), pct(100)) | absolute(0, 0)).build());
     return z(std::move(layers)).build();
 }

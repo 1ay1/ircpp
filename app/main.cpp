@@ -13,7 +13,8 @@
 // which apply() carries out.
 
 #include "demo_network.hpp"
-#include "networks.hpp"
+#include "model.hpp"
+#include "network_windows.hpp"
 #include "view_sync.hpp"
 
 #include <ircpp/core/client.hpp>
@@ -42,84 +43,7 @@ inline constexpr bool jaal::sendable_opt_in<std::shared_ptr<ircpp::net::Link>> =
 
 namespace ircpp::app {
 
-using namespace ircpp::ui;
 using namespace std::chrono_literals;
-
-// ── messages ────────────────────────────────────────────────────────────
-
-namespace msg {
-struct Net        { core::ServerId server; int generation; net::Event event; };
-struct Second     {};
-struct FocusRow   { int row; };
-struct FoldRow    { int row; };
-struct MenuBar    { int i; };
-struct MenuRow    { int level; int i; };
-struct PopupRow   { int level; int i; };
-struct Dismiss    {};
-struct NickMenu   { int user; Vec2 at; };
-struct TabMenu    { int row; Vec2 at; };
-struct ChatMenu   { Vec2 at; };
-struct KeyDown    { Key key; Mods mods; };
-struct Typed      { std::string text; };
-struct Pasted     { std::string text; };
-struct ScrollChat { float dy; };
-struct ScrollUsers{ float dy; };
-struct JumpBottom {};
-struct PaneGrab   { int i; };
-struct PaneDrag   { int i; float dx; };
-struct ChatPress  { float y; };
-struct ChatDrag   { float y; };
-struct PickUser   { int i; bool open; };   ///< open: a double-click opens a query
-struct UserButton { int i; };
-struct NetPick    { int i; bool open; };   ///< open: double-click connects
-struct NetConnect {};
-struct NetClose   {};
-struct Quit       {};
-}  // namespace msg
-
-using Msg = std::variant<msg::Net, msg::Second, msg::FocusRow, msg::FoldRow, msg::MenuBar, msg::MenuRow, msg::PopupRow,
-                         msg::Dismiss, msg::NickMenu, msg::TabMenu, msg::ChatMenu, msg::KeyDown, msg::Typed, msg::Pasted,
-                         msg::ScrollChat, msg::ScrollUsers, msg::JumpBottom, msg::PaneGrab, msg::PaneDrag, msg::ChatPress,
-                         msg::ChatDrag, msg::PickUser, msg::UserButton, msg::NetPick, msg::NetConnect, msg::NetClose,
-                         msg::Quit>;
-
-// ── the model ───────────────────────────────────────────────────────────
-
-/// One live connection: the link and which connect() made it.
-struct Conn {
-    core::ServerId             server{};
-    int                        generation = 0;
-    std::shared_ptr<net::Link> link;
-};
-
-inline constexpr std::uint64_t network_list_window = 1;
-
-struct Model {
-    core::Client client;
-    std::vector<Conn> conns;
-
-    // what's drawn
-    MainWindowState win;
-    Prefs           prefs;
-    bool            dark = false;
-    Rows            rows;
-    ViewSync        synced;
-    std::string     title;
-
-    // the input box's memory
-    edit::History    history;
-    edit::Completion completion;
-
-    // gestures in progress
-    float       pane_at_press = 0;
-    std::string popup_nick;              ///< whose nick menu is open
-    core::SessionId popup_session{};     ///< whose tab menu is open
-
-    // the Network List
-    bool                              netlist_open = true;
-    NetworkListState                  netlist;
-    std::vector<core::NetworkConfig>  networks = builtin_networks();
-};
 
 /// std::visit with one lambda per alternative
 template <class... F> struct overloaded : F... { using F::operator()...; };
@@ -130,6 +54,7 @@ Vec2 g_pointer{};   ///< the last pointer position: where a right-click menu ope
 /// What the command line asked for; init() starts the model from it.
 struct Startup {
     bool demo = false, dark = false;
+    bool persist = false;          ///< read and write ~/.config/ircpp/ircpp.conf
     std::optional<core::NetworkConfig> connect;
 };
 Startup g_startup;
@@ -146,14 +71,22 @@ struct ClientApp {
     static Cmd init(Model& m) {
         m.prefs.pane_left = 150;
         m.prefs.pane_right = 140;
-        m.dark = g_startup.dark;
-        refresh_netlist(m);
+        if (g_startup.persist) {
+            m.settings_file = core::config_dir() / "ircpp.conf";
+            if (auto s = core::load_settings(*m.settings_file)) networks::apply_settings(m, *s);
+            else std::fprintf(stderr, "ircpp: %s\n", s.error().c_str());
+        }
+        m.dark = m.dark || g_startup.dark;
+        m.netlist_open = !m.skip_network_list;
         Cmd c;
         if (g_startup.demo) {
             (void)play_demo(m.client, core::Clock::now());
             m.netlist_open = false;
         }
         if (g_startup.connect) c = connect_to(m, *g_startup.connect);
+        else if (!g_startup.demo)
+            for (std::size_t i = 0; i < m.networks.size(); ++i)
+                if (m.networks[i].autoconnect) c = Cmd::batch(std::move(c), connect_network(m, i));
         return settle(m, std::move(c));
     }
 
@@ -176,12 +109,18 @@ struct ClientApp {
     }
 
     static std::vector<WindowSpec> windows(const Model& m) {
-        if (!m.netlist_open) return {};
-        return {{.id = network_list_window, .title = "Network List - ircpp", .size = window_size("network-list")}};
+        std::vector<WindowSpec> out;
+        if (m.netlist_open)
+            out.push_back({.id = network_list_window, .title = "Network List - ircpp", .size = window_size("network-list")});
+        if (m.editing)
+            out.push_back({.id = network_edit_window, .title = std::format("Edit {} - ircpp", m.netedit.name),
+                           .size = window_size("network-edit")});
+        return out;
     }
-    static Node window_view(const Model& m, std::uint64_t) {
+    static Node window_view(const Model& m, std::uint64_t id) {
         const Look L = look_of(m);
         Ui u{L, ctx()};
+        if (id == network_edit_window) return network_edit(u, m.netedit);
         return network_list(u, m.netlist);
     }
 
@@ -224,11 +163,12 @@ struct ClientApp {
     }
     static std::optional<Msg> on(const Model&, const CloseRequest&) { return msg::Quit{}; }
     static std::optional<Msg> on(const Model&, const WindowEvent& e) {
-        if (e.window != network_list_window) return std::nullopt;
-        if (std::holds_alternative<CloseRequest>(e.event)) return msg::NetClose{};
-        if (const auto* k = std::get_if<KeyEvent>(&e.event)) {
-            if (k->key == Key::escape) return msg::NetClose{};
-            if (k->key == Key::enter) return msg::NetConnect{};
+        if (std::holds_alternative<CloseRequest>(e.event))
+            return e.window == network_edit_window ? Msg{msg::EditClose{}} : Msg{msg::NetClose{}};
+        if (const auto* k = std::get_if<KeyEvent>(&e.event)) return msg::WinKey{e.window, k->key, k->mods};
+        if (const auto* t = std::get_if<TextEvent>(&e.event)) {
+            if (t->text.empty() || t->mods.ctrl || t->mods.super) return std::nullopt;
+            return msg::WinText{e.window, t->text};
         }
         return std::nullopt;
     }
@@ -276,6 +216,8 @@ private:
     /// After every update: mirror the client into the view, retitle.
     static Cmd settle(Model& m, Cmd c) {
         sync(m.client, m.win, m.rows, m.synced);
+        if (m.netlist_open) networks::refresh_list(m);
+        if (m.editing) networks::refresh_editor(m);
         m.win.sess.throttle = 0;
         std::string t = window_title(look_of(m), m.win);
         if (m.client.sessions().empty()) t = "ircpp";
@@ -391,7 +333,7 @@ private:
         MenuState& ms = m.win.menu;
         const core::SessionId here = m.client.focused();
         const core::Session* s = m.client.session(here);
-        if (l == "Network List") { m.netlist_open = true; refresh_netlist(m); }
+        if (l == "Network List") open_netlist(m);
         else if (l == "Quit") return quit(m);
         else if (l == "Close") return apply(m, m.client.close(here, now()));
         else if (l == "Disconnect" && s) return apply(m, m.client.disconnect(s->server, {}, now()));
@@ -454,6 +396,7 @@ private:
     }
 
     static Cmd quit(Model& m) {
+        networks::save(m);
         Cmd out;
         for (const core::Server& s : m.client.servers())
             if (s.state != core::LinkState::offline) out = Cmd::batch(std::move(out), apply(m, m.client.disconnect(s.id, {}, now())));
@@ -601,37 +544,38 @@ private:
     }
 
     // ── the Network List ───────────────────────────────────────────────
-    static void refresh_netlist(Model& m) {
-        NetworkListState& nl = m.netlist;
-        nl.networks.clear();
-        nl.favourites.clear();
-        for (std::size_t i = 0; i < m.networks.size(); ++i) {
-            nl.networks.push_back(m.networks[i].name);
-            if (m.networks[i].favourite) nl.favourites.push_back(static_cast<int>(i));
-        }
-        if (nl.selected < 0 || nl.selected >= static_cast<int>(nl.networks.size()))
-            nl.selected = nl.favourites.empty() ? 0 : nl.favourites.front();
+    static void open_netlist(Model& m) {
+        m.netlist_open = true;
+        m.field = Field::none;
     }
     static Cmd handle(Model& m, msg::NetPick p) {
-        m.netlist.selected = p.i;
+        if (m.field == Field::rename) finish_rename(m);
+        m.netlist.selected = p.row;
         if (p.open) return handle(m, msg::NetConnect{});
         return {};
     }
     static Cmd handle(Model& m, msg::NetClose) {
+        if (m.field == Field::rename) finish_rename(m);
         m.netlist_open = false;
+        m.field = Field::none;
+        networks::save(m);
         return {};
     }
     static Cmd handle(Model& m, msg::NetConnect) {
-        const int i = m.netlist.selected;
-        if (i < 0 || i >= static_cast<int>(m.networks.size())) return {};
-        core::NetworkConfig cfg = m.networks[static_cast<std::size_t>(i)];
-        cfg.nick = m.netlist.nick1;
-        cfg.nick2 = m.netlist.nick2;
-        cfg.user = m.netlist.user;
+        const auto i = networks::network_at(m, m.netlist.selected);
+        if (!i) return {};
         m.netlist_open = false;
+        m.field = Field::none;
+        networks::save(m);
+        return connect_network(m, *i);
+    }
+    static Cmd connect_network(Model& m, std::size_t i) {
+        core::NetworkConfig cfg = core::with_identity(m.networks[i], m.user);
+        if (!cfg.sasl_password.empty() && cfg.sasl_user.empty()) cfg.sasl_user = cfg.nick;
         // one tab per network: connecting again reuses it
         for (const core::Server& s : m.client.servers())
             if (s.cfg.name == cfg.name) {
+                if (core::Server* srv = m.client.server(s.id)) srv->cfg = cfg;
                 focus(m, s.tab);
                 return apply(m, m.client.connect(s.id, now()));
             }
@@ -639,9 +583,171 @@ private:
         focus(m, m.client.server(id)->tab);
         return apply(m, m.client.connect(id, now()));
     }
+    static void finish_rename(Model& m) {
+        if (const auto i = networks::network_at(m, m.netlist.edit_row); i && !m.netlist.edit_text.empty())
+            m.networks[*i].name = m.netlist.edit_text;
+        m.netlist.edit_row = -1;
+        m.field = Field::none;
+    }
+    static Cmd handle(Model& m, msg::NetButton b) {
+        if (m.field == Field::rename) finish_rename(m);
+        const auto sel = networks::network_at(m, m.netlist.selected);
+        switch (b.i) {
+            case 0: {   // Add: a new network, named in place
+                core::NetworkConfig n;
+                n.name = "New Network";
+                n.host = "irc.example.net";
+                m.networks.push_back(std::move(n));
+                m.netlist.filter.clear();
+                networks::refresh_list(m);
+                m.netlist.selected = static_cast<int>(m.netlist.networks.size()) - 1;
+                m.netlist.edit_row = m.netlist.selected;
+                m.netlist.edit_text = "New Network";
+                m.field = Field::rename;
+                break;
+            }
+            case 1:     // Remove
+                if (sel) m.networks.erase(m.networks.begin() + static_cast<std::ptrdiff_t>(*sel));
+                m.editing.reset();
+                break;
+            case 2:     // Edit...
+                if (sel) networks::open_editor(m, *sel);
+                break;
+            case 3:     // Sort, favourites first
+                std::ranges::stable_sort(m.networks, [](const core::NetworkConfig& a, const core::NetworkConfig& b) {
+                    if (a.favourite != b.favourite) return a.favourite;
+                    return networks::lower(a.name) < networks::lower(b.name);
+                });
+                m.editing.reset();
+                break;
+            case 4:     // Favor
+                if (sel) m.networks[*sel].favourite = !m.networks[*sel].favourite;
+                break;
+            default: break;
+        }
+        return {};
+    }
+    static Cmd handle(Model& m, msg::NetCheck c) {
+        if (c.i == 0) m.skip_network_list = !m.skip_network_list;
+        else m.netlist.favourites_only = !m.netlist.favourites_only;
+        return {};
+    }
+    static Cmd handle(Model& m, msg::FocusField f) {
+        if (m.field == Field::rename && f.field != Field::rename) finish_rename(m);
+        if (m.field == Field::ne_cell && f.field != Field::ne_cell) networks::commit_cell(m);
+        m.field = f.field;
+        return {};
+    }
+
+    // ── Edit Network ───────────────────────────────────────────────────
+    static Cmd handle(Model& m, msg::EditTab t) {
+        if (m.field == Field::ne_cell) networks::commit_cell(m);
+        m.netedit.tab = std::clamp(t.i, 0, 2);
+        m.netedit.selected = 0;
+        return {};
+    }
+    static Cmd handle(Model& m, msg::EditRow r) {
+        if (m.field == Field::ne_cell) networks::commit_cell(m);
+        m.netedit.selected = r.i;
+        if (r.open && m.editing) networks::edit_cell(m, r.i, 0);
+        return {};
+    }
+    static Cmd handle(Model& m, msg::EditButton b) {
+        if (!m.editing) return {};
+        if (m.field == Field::ne_cell) networks::commit_cell(m);
+        core::NetworkConfig& n = m.networks[*m.editing];
+        NetworkEditState& e = m.netedit;
+        const auto row = static_cast<std::size_t>(std::max(e.selected, 0));
+        switch (b.i) {
+            case 0:   // Add a row and edit it
+                if (e.tab == 1) { n.autojoin.emplace_back("#"); networks::refresh_editor(m); networks::edit_cell(m, static_cast<int>(n.autojoin.size()) - 1, 0); }
+                else if (e.tab == 2) { n.commands.emplace_back(""); networks::refresh_editor(m); networks::edit_cell(m, static_cast<int>(n.commands.size()) - 1, 0); }
+                else networks::edit_cell(m, 0, 0);   // one server per network: Add edits it
+                break;
+            case 1:   // Remove
+                if (e.tab == 1 && row < n.autojoin.size()) n.autojoin.erase(n.autojoin.begin() + static_cast<std::ptrdiff_t>(row));
+                else if (e.tab == 2 && row < n.commands.size()) n.commands.erase(n.commands.begin() + static_cast<std::ptrdiff_t>(row));
+                break;
+            case 2:   // Edit
+                networks::edit_cell(m, e.selected, 0);
+                break;
+            default: break;
+        }
+        return {};
+    }
+    static Cmd handle(Model& m, msg::EditCheck c) {
+        if (!m.editing) return {};
+        core::NetworkConfig& n = m.networks[*m.editing];
+        switch (c.i) {
+            case 1: n.autoconnect = !n.autoconnect; break;
+            case 3:
+                n.tls = !n.tls;
+                if (n.tls && n.port == 6667) n.port = 6697;
+                else if (!n.tls && n.port == 6697) n.port = 6667;
+                break;
+            case 4: n.verify_tls = !n.verify_tls; break;
+            case 5:
+                n.use_global_identity = !n.use_global_identity;
+                if (!n.use_global_identity && n.nick == core::NetworkConfig{}.nick) {
+                    n.nick = m.user.nick1;
+                    n.nick2 = m.user.nick2;
+                    n.user = m.user.user;
+                    n.realname = m.user.realname;
+                }
+                break;
+            default: break;   // selected-server-only and the proxy don't apply: one server, no proxy
+        }
+        return {};
+    }
+    static Cmd handle(Model& m, msg::EditClose) {
+        if (m.field == Field::ne_cell) networks::commit_cell(m);
+        m.editing.reset();
+        m.field = Field::none;
+        networks::save(m);
+        return {};
+    }
+
+    // ── typing in the network windows ───────────────────────────────────
+    static Cmd handle(Model& m, msg::WinText t) {
+        if (t.text.empty()) return {};
+        networks::type(m, t.text);
+        return {};
+    }
+    static Cmd handle(Model& m, msg::WinKey k) {
+        const bool list = k.window == network_list_window;
+        switch (k.key) {
+            case Key::backspace: networks::backspace(m); return {};
+            case Key::escape:
+                if (m.field == Field::rename) { m.netlist.edit_row = -1; m.field = Field::none; return {}; }
+                if (m.field == Field::ne_cell) { m.netedit.edit_row = -1; m.field = Field::none; return {}; }
+                return list ? handle(m, msg::NetClose{}) : handle(m, msg::EditClose{});
+            case Key::enter:
+                if (m.field == Field::rename) { finish_rename(m); return {}; }
+                if (m.field == Field::ne_cell) { networks::commit_cell(m); return {}; }
+                return list ? handle(m, msg::NetConnect{}) : handle(m, msg::EditClose{});
+            case Key::tab: {
+                // Tab walks the entries
+                constexpr Field list_order[] = {Field::nick1, Field::nick2, Field::nick3, Field::user, Field::find};
+                constexpr Field edit_order[] = {Field::ne_nick, Field::ne_nick2, Field::ne_real, Field::ne_user, Field::ne_password};
+                const std::span<const Field> order = list ? std::span<const Field>{list_order} : std::span<const Field>{edit_order};
+                const auto it = std::ranges::find(order, m.field);
+                const std::ptrdiff_t at = it == order.end() ? -1 : it - order.begin();
+                const auto n = static_cast<std::ptrdiff_t>(order.size());
+                m.field = order[static_cast<std::size_t>(((at + (k.mods.shift ? -1 : 1)) % n + n) % n)];
+                return {};
+            }
+            case Key::up: case Key::down:
+                if (list && m.field != Field::rename) {
+                    const int n = static_cast<int>(m.netlist.networks.size());
+                    if (n > 0) m.netlist.selected = std::clamp(m.netlist.selected + (k.key == Key::down ? 1 : -1), 0, n - 1);
+                }
+                return {};
+            default: return {};
+        }
+    }
 
 public:
-    // used by main() for --connect
+    // used by init() for --connect
     static Cmd connect_to(Model& m, core::NetworkConfig cfg) {
         m.netlist_open = false;
         const core::ServerId id = m.client.add_network(std::move(cfg));
@@ -683,8 +789,20 @@ std::optional<Msg> ClientApp::on(const Model& m, const Clicked& c) {
     if (c.node == node_id("chat", 1)) return msg::JumpBottom{};
     // the Network List window
     if (const int i = which(c.node, "nl-net", static_cast<int>(m.netlist.networks.size())); i >= 0) return msg::NetPick{i, c.count >= 2};
+    if (const int i = which(c.node, "nl-user", 4); i >= 0) return msg::FocusField{static_cast<Field>(static_cast<int>(Field::nick1) + i)};
+    if (c.node == node_id("nl-find")) return msg::FocusField{Field::find};
+    if (const int i = which(c.node, "nl-btn", 6); i >= 0) return msg::NetButton{i};
+    if (c.node == node_id("nl-skip")) return msg::NetCheck{0};
+    if (c.node == node_id("nl-fav")) return msg::NetCheck{1};
     if (c.node == node_id("nl-connect")) return msg::NetConnect{};
     if (c.node == node_id("nl-close")) return msg::NetClose{};
+    // the Edit Network window
+    if (const int i = which(c.node, "ne-tab", 3); i >= 0) return msg::EditTab{i};
+    if (const int i = which(c.node, "ne-list", 256); i >= 0) return msg::EditRow{i, c.count >= 2};
+    if (const int i = which(c.node, "ne-btn", 3); i >= 0) return msg::EditButton{i};
+    if (const int i = which(c.node, "ne-check", 6); i >= 0) return msg::EditCheck{i};
+    if (const int i = which(c.node, "ne-entry", 5); i >= 0) return msg::FocusField{static_cast<Field>(static_cast<int>(Field::ne_nick) + i)};
+    if (c.node == node_id("ne-close")) return msg::EditClose{};
     return std::nullopt;
 }
 
@@ -742,7 +860,7 @@ ClientApp::Cmd ClientApp::handle(Model& m, msg::KeyDown k) {
             case Key::v: return Cmd{ReadClipboard<Msg>{[](std::string s) -> Msg { return msg::Pasted{std::move(s)}; }}};
             case Key::w: return apply(m, m.client.close(m.client.focused(), now()));
             case Key::q: return quit(m);
-            case Key::s: m.netlist_open = true; refresh_netlist(m); return {};
+            case Key::s: open_netlist(m); return {};
             case Key::l: m.client.clear(m.client.focused()); return {};
             case Key::u: edit::clear(in); after_edit(m); return {};
             case Key::backspace: edit::backspace(in, true); after_edit(m); return {};
@@ -855,6 +973,39 @@ int self_check(AppConfig cfg) {
 
         app.press_key(Key::page_down, Mods{.ctrl = true});
         ok(M().win.current == 2, "Ctrl+PgDn goes to the next session");
+
+        // the Network List and Edit Network: child windows, clicked where their nodes are
+        const auto in = [&](std::uint64_t win, std::uint64_t node) {
+            const auto r = app.host().child_node_rect(win, node);
+            auto* w = app.host().child_window(win);
+            if (!r || w == nullptr) { std::printf("  (no node %llu in window %llu)\n", static_cast<unsigned long long>(node), static_cast<unsigned long long>(win)); return; }
+            w->click(r->center());
+            app.tick();
+        };
+        app.press_key(Key::s, Mods{.ctrl = true});
+        ok(M().netlist_open && !M().netlist.networks.empty(), "Ctrl+S opens the Network List");
+        const std::size_t nets = M().networks.size();
+        in(network_list_window, node_id("nl-btn", 0));
+        ok(M().networks.size() == nets + 1 && M().field == Field::rename, "Add makes a network and names it in place");
+        in(network_list_window, node_id("nl-user", 0));
+        ok(M().field == Field::nick1 && M().networks.back().name == "New Network", "clicking a nick field takes the caret");
+        app.host().child_window(network_list_window)->type("x");
+        app.tick();
+        ok(M().user.nick1 == "ircppx", "typing goes into it");
+        in(network_list_window, node_id("nl-btn", 2));
+        ok(M().editing.has_value() && M().netedit.name == "New Network", "Edit opens Edit Network");
+        const bool tls = M().networks.back().tls;
+        in(network_edit_window, node_id("ne-check", 3));
+        ok(M().networks.back().tls != tls && M().networks.back().port == (tls ? 6667 : 6697), "the TLS box flips TLS and the port");
+        in(network_edit_window, node_id("ne-tab", 1));
+        in(network_edit_window, node_id("ne-btn", 0));
+        ok(M().field == Field::ne_cell && M().networks.back().autojoin.size() == 1, "Add on Autojoin starts a row");
+        in(network_edit_window, node_id("ne-close"));
+        ok(!M().editing.has_value(), "Close closes it");
+        in(network_list_window, node_id("nl-btn", 1));
+        ok(M().networks.size() == nets, "Remove removes it");
+        in(network_list_window, node_id("nl-close"));
+        ok(!M().netlist_open, "Close closes the Network List");
         std::printf("%s\n", fails == 0 ? "PASS" : "FAIL");
         return fails;
     });
@@ -943,6 +1094,7 @@ int main(int argc, char** argv) {
 
     g_startup.demo = demo;
     g_startup.dark = dark;
+    g_startup.persist = !demo && png.empty() && probe_host.empty();
     if (!probe_host.empty()) connect = probe_host;
     if (!connect.empty()) {
         core::NetworkConfig cfg;

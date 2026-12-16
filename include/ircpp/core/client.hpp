@@ -63,6 +63,7 @@ public:
 
     /// The formats text events print with (the Text Events window edits them).
     [[nodiscard]] std::vector<EventFormat>& formats() noexcept { return formats_; }
+    [[nodiscard]] const std::vector<EventFormat>& formats() const noexcept { return formats_; }
     /// Extra words that highlight, besides your nick.
     std::vector<std::string> highlight_words;
     std::size_t scrollback = 2000;

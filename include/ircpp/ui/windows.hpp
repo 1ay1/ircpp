@@ -60,11 +60,15 @@ struct NetworkListState {
     std::string filter;
     bool skip = false, favourites_only = false;
     ScrollState scroll{};
+    int focus = -1;               ///< the entry with the caret: 0-3 user fields, 4 the filter (-1 none)
+    int edit_row = -1;            ///< a network being renamed in place
+    std::string edit_text;
 };
 
 [[nodiscard]] inline Node network_list(const Ui& u, const NetworkListState& s) {
     const auto row = [&](std::string_view lbl, std::string_view value, std::size_t i) {
-        return (h(label(u, lbl) | width(110), node(entry(u, "nl-user", value, {}, i))) | gap(4) | align(Align::center) | fill_width()).build();
+        return (h(label(u, lbl) | width(110), node(entry(u, "nl-user", value, {.focused = s.focus == static_cast<int>(i)}, i)))
+                | gap(4) | align(Align::center) | fill_width()).build();
     };
     Node user_info = (v(node(row("_Nick name:", s.nick1, 0)), node(row("Second choice:", s.nick2, 1)),
                         node(row("Third choice:", s.nick3, 2)), node(row("_User name:", s.user, 3)))
@@ -75,6 +79,9 @@ struct NetworkListState {
     ls.bold = s.favourites;
     ls.headers = false;
     ls.scroll = &s.scroll;
+    ls.edit_row = s.edit_row;
+    ls.edit_col = s.edit_row >= 0 ? 0 : -1;
+    ls.edit_text = s.edit_text;
     Node list = list_view(u, "nl-net", "nl-head", {{"Network", 0, true}}, ls);
     const auto side_btn = [&](std::string_view l, std::size_t i) {
         return button(u, "nl-btn", l, {.min_width = 85}, i);
@@ -88,7 +95,7 @@ struct NetworkListState {
                  | gap(2) | pad(8) | grow(1, 1) | min_size(0, 0) | fill_width()).build();
     return (v(heading(u, "User Information"), node(std::move(user_info)),
               heading(u, "Networks"),
-              node(entry(u, "nl-find", s.filter, {.placeholder = "Find a network"})) | margin(4, 8, 0, 8),
+              node(entry(u, "nl-find", s.filter, {.placeholder = "Find a network", .focused = s.focus == 4})) | margin(4, 8, 0, 8),
               node(std::move(nets)),
               node(hline(u.L.ui.borders)),
               h(spacer(), node(button(u, "nl-close", "_Close", {.min_width = 85})),
@@ -109,6 +116,10 @@ struct NetworkEditState {
     std::string login = "SASL (username + password)";
     std::string password;
     std::string charset = "UTF-8 (Unicode)";
+    int focus = -1;               ///< the entry with the caret (ne-entry i), -1 none
+    int selected = 0;             ///< the row selected in the page's list
+    int edit_row = -1, edit_col = -1;   ///< a list cell being edited in place
+    std::string edit_text;
 };
 
 [[nodiscard]] inline Node network_edit(const Ui& u, const NetworkEditState& s) {
@@ -117,7 +128,10 @@ struct NetworkEditState {
     if (s.tab == 0) { for (const auto& x : s.servers) ls.rows.push_back({x}); ls.headers = false; cols = {{"Server", 0, true}}; }
     else if (s.tab == 1) { ls.rows = s.autojoin; cols = {{"Channel", 0, true}, {"Key (Password)", 0, true}}; }
     else { for (const auto& x : s.commands) ls.rows.push_back({x}); ls.headers = false; cols = {{"Command", 0, true}}; }
-    ls.selected = {0};
+    if (s.selected >= 0 && s.selected < static_cast<int>(ls.rows.size())) ls.selected = {s.selected};
+    ls.edit_row = s.edit_row;
+    ls.edit_col = s.edit_col;
+    ls.edit_text = s.edit_text;
     Node page = (v(node(list_view(u, "ne-list", "ne-head", cols, ls)) | grow(1, 1) | min_size(0, 80),
                    node(notebook_tabs(u, "ne-tab", {"Servers", "Autojoin channels", "Connect commands"},
                                       static_cast<std::size_t>(s.tab), true)))).build();
@@ -127,7 +141,8 @@ struct NetworkEditState {
     const bool g = s.global_info;
     const auto field = [&](std::string_view lbl, std::string_view value, std::size_t i, bool sens, bool pw = false) {
         return (h(label_c(u, lbl, sens ? u.L.ui.fg : u.L.ui.dim) | width(110),
-                  node(entry(u, "ne-entry", value, {.sensitive = sens, .password = pw}, i))) | gap(8) | align(Align::center) | fill_width()).build();
+                  node(entry(u, "ne-entry", value, {.focused = s.focus == static_cast<int>(i), .sensitive = sens, .password = pw}, i)))
+                | gap(8) | align(Align::center) | fill_width()).build();
     };
     const auto chk = [&](std::string_view l, bool on, std::size_t i) { return check(u, "ne-check", on, l, true, i); };
     Node opts = (v(node(chk("Connect to selected server only", s.selected_only, 0)),
@@ -287,7 +302,7 @@ namespace detail {
         return (h(label(u, a) | width(110), node(swatch(ia, false)), strut(40), label(u, b) | width(110), node(swatch(ib, false)))
                 | gap(3) | align(Align::center)).build();
     };
-    return (v(h(label(u, "Color _scheme:"), node(combo(u, "pref-scheme", "HexChat (light/dark)", true, 260)),
+    return (v(h(label(u, "Color _scheme:"), node(combo(u, "pref-scheme", "ircpp (light/dark)", true, 260)),
                 node(check(u, "pref-allschemes", false, "_All schemes"))) | gap(6) | align(Align::center) | pad(6),
               heading(u, "Text Colors"), node(row16("mIRC colors:", 0)), node(row16("Local colors:", 16)),
               node(pair("Foreground:", COL_FG, "Background:", COL_BG)),

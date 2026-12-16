@@ -89,6 +89,7 @@ struct NetworkConfig {
     std::string   quit_message = "Leaving";
     bool          autoconnect = false;
     bool          favourite = false;
+    bool          use_global_identity = true;   ///< nick/user/real name from the Network List
 
     friend bool operator==(const NetworkConfig&, const NetworkConfig&) = default;
 };

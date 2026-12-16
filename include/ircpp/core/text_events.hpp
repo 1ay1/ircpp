@@ -37,6 +37,7 @@ inline constexpr std::size_t event_count = static_cast<std::size_t>(Ev::count_);
 struct EventFormat {
     std::string name, format;
     std::vector<std::string> args;   ///< what $1, $2 ... are, for the editor
+    friend bool operator==(const EventFormat&, const EventFormat&) = default;
 };
 
 namespace detail {

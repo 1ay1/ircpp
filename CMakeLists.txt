@@ -46,7 +46,7 @@ target_include_directories(ircpp_irc INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/incl
 target_compile_features(ircpp_irc INTERFACE cxx_std_26)
 
 # ── ircpp::core — the client state machine ───────────────────────────────
-add_library(ircpp_core STATIC src/core/client.cpp)
+add_library(ircpp_core STATIC src/core/client.cpp src/core/settings.cpp)
 add_library(ircpp::core ALIAS ircpp_core)
 target_link_libraries(ircpp_core PUBLIC ircpp::irc)
 target_compile_options(ircpp_core PRIVATE ${ircpp_warnings})

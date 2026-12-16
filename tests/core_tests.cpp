@@ -3,6 +3,7 @@
 // Each check names what it proves; a failure prints where it is.
 
 #include <ircpp/core/client.hpp>
+#include <ircpp/core/settings.hpp>
 #include <ircpp/irc/casemap.hpp>
 #include <ircpp/irc/ctcp.hpp>
 #include <ircpp/irc/format.hpp>
@@ -236,6 +237,35 @@ void test_messages_and_input() {
     check(!h.c.server(h.id)->online(), "and goes offline");
 }
 
+void test_settings() {
+    section("settings");
+    core::Settings s;
+    s.user.nick1 = "ayush";
+    s.dark = true;
+    s.pane_left = 222;
+    core::NetworkConfig n;
+    n.name = "Libera.Chat";
+    n.host = "irc.libera.chat";
+    n.autojoin = {"#ircpp", "#secret hunter2"};
+    n.commands = {"msg NickServ IDENTIFY x"};
+    n.use_global_identity = false;
+    n.nick = "other";
+    n.sasl_password = "pw";
+    s.networks.push_back(n);
+    s.formats = core::default_text_events();
+    s.formats[static_cast<std::size_t>(core::Ev::join)].format = "$1 is here";
+    const std::string text = core::to_text(s);
+    check(text.contains("autojoin = #secret hunter2") && text.contains("[event]"), "lists repeat their key; changed formats are saved");
+    check(!text.contains("Channel Message"), "unchanged formats are not");
+    const core::Settings back = core::from_text(text);
+    check(back == s, "settings round-trip through text");
+    check(core::from_text("[network]\nname = X\nbogus = 1\n").networks.size() == 1, "unknown keys are ignored");
+    const core::NetworkConfig id = core::with_identity(back.networks[0], back.user);
+    check(id.nick == "other", "a network's own identity wins when set");
+    core::NetworkConfig g;
+    check(core::with_identity(g, back.user).nick == "ayush", "else the global one");
+}
+
 }  // namespace
 
 int main() {
@@ -244,6 +274,7 @@ int main() {
     test_registration();
     test_channels();
     test_messages_and_input();
+    test_settings();
     std::printf("%d checks, %d failed\n%s\n", g_checks, g_failures, g_failures == 0 ? "PASS" : "FAIL");
     return g_failures == 0 ? 0 : 1;
 }

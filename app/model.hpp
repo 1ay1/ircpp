@@ -1,0 +1,135 @@
+#pragma once
+// app/model.hpp — everything the program knows, and everything that can happen
+//
+// Model is the client (core::Client), the live links, and the view state of
+// every window. Msg is one alternative per thing that can happen; the
+// program's update() is the only place a Model changes.
+
+#include "networks.hpp"
+#include "view_sync.hpp"
+
+#include <ircpp/core/client.hpp>
+#include <ircpp/core/settings.hpp>
+#include <ircpp/net/link.hpp>
+#include <ircpp/ui.hpp>
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace ircpp::app {
+
+using namespace ircpp::ui;
+
+// ── messages ────────────────────────────────────────────────────────────
+
+/// The text fields outside the input box that take typing.
+enum class Field : std::uint8_t {
+    none,
+    nick1, nick2, nick3, user, find,           ///< the Network List
+    rename,                                    ///< a network's name, edited in the list
+    ne_nick, ne_nick2, ne_real, ne_user, ne_password,   ///< Edit Network's entries
+    ne_cell,                                   ///< a cell of Edit Network's list
+};
+
+namespace msg {
+struct Net        { core::ServerId server; int generation; net::Event event; };
+struct Second     {};
+struct FocusRow   { int row; };
+struct FoldRow    { int row; };
+struct MenuBar    { int i; };
+struct MenuRow    { int level; int i; };
+struct PopupRow   { int level; int i; };
+struct Dismiss    {};
+struct NickMenu   { int user; Vec2 at; };
+struct TabMenu    { int row; Vec2 at; };
+struct ChatMenu   { Vec2 at; };
+struct KeyDown    { Key key; Mods mods; };
+struct Typed      { std::string text; };
+struct Pasted     { std::string text; };
+struct ScrollChat { float dy; };
+struct ScrollUsers{ float dy; };
+struct JumpBottom {};
+struct PaneGrab   { int i; };
+struct PaneDrag   { int i; float dx; };
+struct ChatPress  { float y; };
+struct ChatDrag   { float y; };
+struct PickUser   { int i; bool open; };     ///< open: a double-click opens a query
+struct UserButton { int i; };
+struct Quit       {};
+// the Network List and Edit Network windows
+struct WinKey     { std::uint64_t window; Key key; Mods mods; };
+struct WinText    { std::uint64_t window; std::string text; };
+struct FocusField { Field field; };
+struct NetPick    { int row; bool open; };   ///< open: double-click connects
+struct NetButton  { int i; };                ///< Add, Remove, Edit, Sort, Favor, Bouncer
+struct NetCheck   { int i; };                ///< 0 skip on startup, 1 favourites only
+struct NetConnect {};
+struct NetClose   {};
+struct EditTab    { int i; };
+struct EditRow    { int i; bool open; };
+struct EditButton { int i; };                ///< Add, Remove, Edit
+struct EditCheck  { int i; };
+struct EditClose  {};
+}  // namespace msg
+
+using Msg = std::variant<msg::Net, msg::Second, msg::FocusRow, msg::FoldRow, msg::MenuBar, msg::MenuRow, msg::PopupRow,
+                         msg::Dismiss, msg::NickMenu, msg::TabMenu, msg::ChatMenu, msg::KeyDown, msg::Typed, msg::Pasted,
+                         msg::ScrollChat, msg::ScrollUsers, msg::JumpBottom, msg::PaneGrab, msg::PaneDrag, msg::ChatPress,
+                         msg::ChatDrag, msg::PickUser, msg::UserButton, msg::Quit, msg::WinKey, msg::WinText,
+                         msg::FocusField, msg::NetPick, msg::NetButton, msg::NetCheck, msg::NetConnect, msg::NetClose,
+                         msg::EditTab, msg::EditRow, msg::EditButton, msg::EditCheck, msg::EditClose>;
+
+// ── the model ───────────────────────────────────────────────────────────
+
+/// One live connection: the link and which connect() made it.
+struct Conn {
+    core::ServerId             server{};
+    int                        generation = 0;
+    std::shared_ptr<net::Link> link;
+};
+
+inline constexpr std::uint64_t network_list_window = 1;
+inline constexpr std::uint64_t network_edit_window = 2;
+
+struct Model {
+    core::Client client;
+    std::vector<Conn> conns;
+
+    // what's drawn
+    MainWindowState win;
+    Prefs           prefs;
+    bool            dark = false;
+    Rows            rows;
+    ViewSync        synced;
+    std::string     title;
+
+    // the input box's memory
+    edit::History    history;
+    edit::Completion completion;
+
+    // gestures in progress
+    float           pane_at_press = 0;
+    std::string     popup_nick;          ///< whose nick menu is open
+    core::SessionId popup_session{};     ///< whose tab menu is open
+
+    // what's saved: who you are, the networks
+    core::UserInfo                   user;
+    std::vector<core::NetworkConfig> networks = builtin_networks();
+    bool                             skip_network_list = false;
+    std::optional<std::filesystem::path> settings_file;   ///< none: nothing is saved (--demo, tests)
+
+    // the Network List and Edit Network
+    bool                       netlist_open = true;
+    NetworkListState           netlist;
+    std::vector<int>           netlist_rows;   ///< shown row -> index in `networks`
+    std::optional<std::size_t> editing;        ///< the network Edit Network shows
+    NetworkEditState           netedit;
+    Field                      field = Field::none;
+};
+
+}  // namespace ircpp::app

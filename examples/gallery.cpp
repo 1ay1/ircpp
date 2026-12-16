@@ -1,4 +1,4 @@
-// gallery.cpp — every ircpp widget, in the classic HexChat look
+// gallery.cpp — every ircpp window and widget, one scene each
 //
 //   ircpp-gallery                         a live window (click around)
 //   ircpp-gallery --png out.png --scene main [--dark] [--size W H] [--dpi 2]

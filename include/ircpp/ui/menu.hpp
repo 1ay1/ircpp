@@ -152,7 +152,7 @@ inline std::string acc(const MenuState& s, std::string_view k) {
     return menus;
 }
 
-/// The nick menu (popup.conf): the nick as a submenu of what is known about
+/// The nick menu: the nick as a submenu of what is known about
 /// them, then the actions.
 /// What the nick menu's first submenu says about the user.
 struct NickInfo {

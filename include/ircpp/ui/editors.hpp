@@ -1,7 +1,7 @@
 #pragma once
 // ircpp/editors.hpp — the Settings menu's editors
 //
-//   edit_list           the shared two-column editor (editlist.c), 450x250:
+//   edit_list           the shared two-column editor, 450x250:
 //                       Auto Replace, CTCP Replies, Dialog Buttons, URL
 //                       Handlers, User Commands, User List Buttons, User List
 //                       Popup, the Usermenu. editlist_preset() has each
@@ -32,64 +32,51 @@ struct EditListPreset {
 };
 
 namespace detail {
-inline const char* ulbutton_codes =
-    "%a  =  all selected nicks\n%c  =  current channel\n%e  =  current network name\n%h  =  selected nick's hostname\n"
-    "%m  =  machine info\n%n  =  your nick\n%s  =  selected nick\n%t  =  time/date\n%u  =  selected users account";
+/// The codes a user-list command can use (one list, shared by three editors).
+inline const char* nick_codes =
+    "%s  =  the selected nick\n%a  =  every selected nick\n%h  =  the selected nick's user@host\n"
+    "%u  =  the selected nick's account\n%c  =  this channel\n%e  =  this network\n%n  =  your nick\n%t  =  the time";
 }  // namespace detail
 
 /// One editor's setup: "usermenu", "commands", "popup", "replace",
-/// "urlhandlers", "buttons", "dlgbuttons", "ctcpreply".
+/// "urlhandlers", "buttons", "dlgbuttons", "ctcpreply". The rows are
+/// ircpp's own starting points.
 [[nodiscard]] inline EditListPreset editlist_preset(std::string_view which) {
     using R = std::vector<std::vector<std::string>>;
     if (which == "usermenu")
         return {"User menu - ircpp", "Name", "Command", "",
-                R{{"Leave Channel", "part"}, {"Join Channel...", "getstr # join \"Enter Channel to Join:\""},
-                  {"Server Links", "quote LINKS"}, {"Ping Server", "ping"}, {"TOGGLE Hide Version", "irc_hide_version"}}};
+                R{{"Leave this channel", "part"}, {"Server links", "quote LINKS"}, {"Server time", "quote TIME"},
+                  {"Who is here", "names"}}};
     if (which == "commands")
         return {"User Defined Commands - ircpp", "Name", "Command",
-                "User Commands - Special codes:\n\n%c  =  current channel\n%e  =  current network name\n%m  =  machine info\n"
-                "%n  =  your nick\n%t  =  time/date\n%v  =  ircpp version\n%2  =  word 2\n%3  =  word 3\n"
-                "&2  =  word 2 to the end of line\n&3  =  word 3 to the end of line\n\neg:\n/cmd john hello\n\n"
-                "%2 would be \"john\"\n&2 would be \"john hello\".",
-                R{{"ACTION", "me &2"}, {"AME", "allchan me &2"}, {"ANICK", "allserv nick &2"}, {"AMSG", "allchan say &2"},
-                  {"BANLIST", "quote MODE %c +b"}, {"CHAT", "dcc chat %2"}, {"DIALOG", "query %2"}, {"DMSG", "msg =%2 &3"},
-                  {"EXIT", "quit"}, {"GREP", "lastlog -r -- &2"}, {"IGNALL", "ignore %2!*@* ALL"}, {"J", "join &2"},
-                  {"KILL", "quote KILL %2 :&3"}, {"LEAVE", "part &2"}, {"M", "msg &2"}, {"OMSG", "msg @%c &2"},
-                  {"ONOTICE", "notice @%c &2"}, {"RAW", "quote &2"}, {"SERVHELP", "quote HELP"}, {"SPING", "ping"},
-                  {"SQUERY", "quote SQUERY %2 :&3"}, {"SSLSERVER", "server -ssl &2"}, {"SV", "echo ircpp %v %m"},
-                  {"UMODE", "mode %n &2"}, {"UPTIME", "quote STATS u"}, {"VER", "ctcp %2 VERSION"},
-                  {"VERSION", "ctcp %2 VERSION"}, {"WALLOPS", "quote WALLOPS :&2"}, {"WI", "quote WHOIS %2"},
-                  {"WII", "quote WHOIS %2 %2"}}};
+                "Your own commands. In the command:\n\n%1 %2 ...  =  the words after the name\n"
+                "&1 &2 ...  =  from that word to the end\n%c  =  this channel\n%e  =  this network\n%n  =  your nick\n\n"
+                "So with  GREET = msg %2 hello &3,\n/greet bob how are you  sends bob \"hello how are you\".",
+                R{{"BANS", "quote MODE %c +b"}, {"DIALOG", "query &2"}, {"J", "join &2"}, {"LUSERS", "quote LUSERS"},
+                  {"M", "msg &2"}, {"MOTD", "quote MOTD"}, {"Q", "query &2"}, {"RAW", "quote &2"},
+                  {"TIME", "quote TIME"}, {"UMODE", "mode %n &2"}, {"VER", "ctcp %2 VERSION"}, {"WI", "whois %2"}}};
     if (which == "popup")
-        return {"Userlist Popup menu -  ircpp", "Name", "Command", std::string{"Userlist Buttons - Special codes:\n\n"} + detail::ulbutton_codes,
-                R{{"_Open Dialog Window~gtk-go-up~", "query %s"}, {"_Send a File\u2026~gtk-floppy~", "send %s"},
-                  {"_User Info (WhoIs)~gtk-info~", "whois %s %s"}, {"_Add to Friends List\u2026~gtk-add~", "notify -n ASK %s"},
-                  {"_Ignore~gtk-stop~", "ignore %s!*@* ALL"}, {"SUB", "O_perator Actions"}, {"Give Ops", "op %a"},
-                  {"Take Ops", "deop %a"}, {"SEP", ""}, {"Give Voice", "voice %a"}, {"Take Voice", "devoice %a"},
-                  {"SEP", ""}, {"SUB", "Kick/Ban"}, {"Kick", "kick %s"}, {"Ban", "ban %s"}, {"SEP", ""},
-                  {"Ban *!*@*.host", "ban %s 0"}, {"Ban *!*@domain", "ban %s 1"}, {"Ban *!*user@*.host", "ban %s 2"},
-                  {"Ban *!*user@domain", "ban %s 3"}, {"SEP", ""}, {"KickBan *!*@*.host", "kickban %s 0"},
-                  {"KickBan *!*@domain", "kickban %s 1"}, {"KickBan *!*user@*.host", "kickban %s 2"},
-                  {"KickBan *!*user@domain", "kickban %s 3"}, {"ENDSUB", ""}, {"ENDSUB", ""}}};
-    if (which == "replace") return {"Replace - ircpp", "Text", "Replace with", "", R{{"teh", "the"}}};
+        return {"User list menu - ircpp", "Name", "Command", std::string{"The nick menu. SUB / ENDSUB nest a submenu, SEP draws a line.\n\n"} + detail::nick_codes,
+                R{{"Open Dialog Window", "query %s"}, {"User Info (WhoIs)", "whois %s"}, {"SEP", ""},
+                  {"SUB", "Operator Actions"}, {"Give Ops", "op %a"}, {"Take Ops", "deop %a"}, {"SEP", ""},
+                  {"Give Voice", "voice %a"}, {"Take Voice", "devoice %a"}, {"SEP", ""},
+                  {"Kick", "kick %s"}, {"Ban", "ban %s"}, {"ENDSUB", ""}}};
+    if (which == "replace") return {"Replace - ircpp", "Text", "Replace with", "Typed words swapped as you send them.", R{{"teh", "the"}, {"recieve", "receive"}}};
     if (which == "urlhandlers")
         return {"URL Handlers - ircpp", "Name", "Command",
-                "URL Handlers - Special codes:\n\n%s  =  the URL string\n\nPutting a ! in front of the command\n"
-                "indicates it should be sent to a\nshell instead of ircpp",
-                R{{"Open Link in a new Firefox Window", "!firefox -new-window %s"}}};
+                "Extra entries for a link's menu.\n\n%s  =  the link\n\nA command starting with ! runs in a shell.",
+                R{{"Open in a private window", "!firefox --private-window %s"}}};
     if (which == "buttons")
-        return {"Userlist buttons - ircpp", "Name", "Command", std::string{"Userlist Buttons - Special codes:\n\n"} + detail::ulbutton_codes,
-                R{{"Op", "op %a"}, {"DeOp", "deop %a"}, {"Ban", "ban %s"},
-                  {"Kick", "getstr \"bye\" \"kick %s\" \"Enter reason to kick %s:\""}, {"Sendfile", "send %s"}, {"Dialog", "query %s"}}};
+        return {"Userlist buttons - ircpp", "Name", "Command", std::string{"The buttons under the user list.\n\n"} + detail::nick_codes,
+                R{{"Op", "op %a"}, {"DeOp", "deop %a"}, {"Ban", "ban %s"}, {"Kick", "kick %s"}, {"Sendfile", "send %s"}, {"Dialog", "query %s"}}};
     if (which == "dlgbuttons")
-        return {"Dialog buttons - ircpp", "Name", "Command", std::string{"Dialog Buttons - Special codes:\n\n"} + detail::ulbutton_codes,
-                R{{"WhoIs", "whois %s %s"}, {"Send", "send %s"}, {"Chat", "dcc chat %s"}, {"Clear", "clear"}, {"Ping", "ping %s"}}};
+        return {"Dialog buttons - ircpp", "Name", "Command", std::string{"The buttons of a private conversation.\n\n"} + detail::nick_codes,
+                R{{"WhoIs", "whois %s"}, {"Ping", "ctcp %s PING"}, {"Clear", "clear"}}};
     if (which == "ctcpreply")
         return {"CTCP Replies - ircpp", "Name", "Command",
-                "CTCP Replies - Special codes:\n\n%d  =  data (the whole ctcp)\n%e  =  current network name\n%m  =  machine info\n"
-                "%s  =  nick who sent the ctcp\n%t  =  time/date\n%2  =  word 2\n%3  =  word 3\n"
-                "&2  =  word 2 to the end of line\n&3  =  word 3 to the end of line\n\n",
-                R{{"TIME", "nctcp %s TIME %t"}, {"PING", "nctcp %s PING %d"}}};
+                "How to answer a CTCP request (VERSION, PING and TIME are answered already).\n\n"
+                "%s  =  who asked\n%d  =  the whole request\n%2 %3 ...  =  its words\n%t  =  the time",
+                R{{"FINGER", "nctcp %s FINGER no fingers here"}, {"SOURCE", "nctcp %s SOURCE https://github.com/1ay1/ircpp"}}};
     return {};
 }
 

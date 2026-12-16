@@ -81,7 +81,7 @@ inline std::vector<ChatLine> sample_chat() {
     add("10:04", msg("alice", "did anyone try the new chathistory catch-up? it filled in the whole night for me"));
     add("10:04", msg("dave", "yes, on soju. \"While you were away\" then the lines, then \"N messages you missed\" \u2014 nice"));
     add("10:05", join("erin", "~erin@2001:db8::42"));
-    add("10:06", msg("erin", "is there a way to put the user list on the left like in xchat?"));
+    add("10:06", msg("erin", "is there a way to put the user list on the left like in the old clients?"));
     add("10:06", msg("bob", "View \u2192 ... no, Settings \u2192 Preferences \u2192 User list \u2192 \"Show user list at\"", "@"));
     add("10:07", mine("ircpp", "or right-drag the divider; it remembers"));
     add("10:08", msg("frank", "\00304red\003, \00303green\003, \00302\002bold blue\002\003 and \037underlined\037 still work in the topic too"));
@@ -134,7 +134,7 @@ inline std::vector<ChanItem> sample_chans() {
     return {
         {"Libera.Chat", ChanKind::server},
         {"#ircpp", ChanKind::channel, 0},
-        {"#hexchat", ChanKind::channel, 0, Activity::message, 12},
+        {"#cpp", ChanKind::channel, 0, Activity::message, 12},
         {"#linux", ChanKind::channel, 0, Activity::data},
         {"#soju", ChanKind::channel, 0},
         {"alice", ChanKind::dialog, 0, Activity::highlight, 2, 2},
@@ -204,7 +204,7 @@ inline State make() {
 
     s.chanlist.channels = {{"#archlinux", "2213", "Arch Linux | https://archlinux.org | Rules: https://wiki.archlinux.org/title/Code_of_conduct"},
                            {"#debian", "1532", "Debian GNU/Linux support | https://www.debian.org/support"},
-                           {"#hexchat", "189", "the old HexChat channel"},
+                           {"#cpp", "189", "C++ talk | no homework"},
                            {"#libera", "1876", "Welcome to Libera Chat | https://libera.chat"},
                            {"#linux", "1102", "General Linux discussion and support"},
                            {"#ircpp", "42", "ircpp 0.1.0 is out | IRC in C++, drawn by mayag | be nice"},
@@ -252,8 +252,8 @@ inline State make() {
                   {"Mon 18:30", "Libera.Chat / #soju", "emersion", "ircpp: chathistory should work with that now"}};
     s.ignores = {{"*!*@198.51.100.*"}, {"spammer!*@*", true, true, false, false, false, false, false},
                  {"*!*@user/troll", true, true, true, true, true, true, false}};
-    s.join.channel = "#hexchat";
-    s.jump.rows = {{"Libera.Chat", ""}, {"#hexchat", "Libera.Chat"}, {"#linux", "Libera.Chat"}, {"#soju", "Libera.Chat"},
+    s.join.channel = "#cpp";
+    s.jump.rows = {{"Libera.Chat", ""}, {"#cpp", "Libera.Chat"}, {"#linux", "Libera.Chat"}, {"#soju", "Libera.Chat"},
                    {"alice", "Libera.Chat"}, {"OFTC", ""}, {"#debian", "OFTC"}, {"#oftc", "OFTC"},
                    {"#a-really-long-channel-name-here", "OFTC"}};
     s.edit.rows = editlist_preset("commands").rows;
@@ -276,7 +276,7 @@ inline State make() {
     s.bouncer.nets = {{"Libera.Chat", "irc.libera.chat", true, true, "online, in 4 channels"},
                       {"OFTC", "irc.oftc.net", true, false, "connecting"},
                       {"Rizon", "irc.rizon.net", false}};
-    s.bouncer.channels = {{"#ircpp", false}, {"#hexchat", false}, {"#linux", true}, {"#soju", false}};
+    s.bouncer.channels = {{"#ircpp", false}, {"#cpp", false}, {"#linux", true}, {"#soju", false}};
     s.files.files = {{"addons", "", "Oct 12", true}, {"logs", "", "10:15", true}, {"scrollback", "", "10:15", true},
                      {"sounds", "", "Sep 30", true}, {"autoaway.py", "2.1 kB", "Oct 2"}, {"buttons.conf", "212 bytes", "Sep 30"},
                      {"commands.conf", "1.1 kB", "Sep 30"}, {"ircpp.conf", "6.8 kB", "10:02"}, {"servlist.conf", "31.4 kB", "Oct 13"},
@@ -453,34 +453,10 @@ inline std::vector<std::pair<int, int>> spell_ranges(std::string_view t) {
     return out;
 }
 
-inline int prev_char(std::string_view t, int at) {
-    if (at <= 0) return 0;
-    --at;
-    while (at > 0 && (static_cast<unsigned char>(t[static_cast<std::size_t>(at)]) & 0xC0) == 0x80) --at;
-    return at;
-}
-inline int next_char(std::string_view t, int at) {
-    const int n = static_cast<int>(t.size());
-    if (at >= n) return n;
-    ++at;
-    while (at < n && (static_cast<unsigned char>(t[static_cast<std::size_t>(at)]) & 0xC0) == 0x80) ++at;
-    return at;
-}
-
-/// Put the caret at `at` (the end is -1, so new text keeps it there).
-inline void set_caret(InputState& in, int at) {
-    in.caret = at >= static_cast<int>(in.text.size()) ? -1 : at;
-}
-
-/// Remove the selection, if any; true when there was one.
-inline bool cut_selection(InputState& in) {
-    if (!in.has_selection()) { in.sel_anchor = -1; return false; }
-    const int a = std::min(in.sel_anchor, in.caret_at()), b = std::max(in.sel_anchor, in.caret_at());
-    in.text.erase(static_cast<std::size_t>(a), static_cast<std::size_t>(b - a));
-    in.sel_anchor = -1;
-    set_caret(in, a);
-    return true;
-}
+using ircpp::ui::edit::cut_selection;
+using ircpp::ui::edit::next_char;
+using ircpp::ui::edit::prev_char;
+using ircpp::ui::edit::set_caret;
 
 inline void after_edit(SessionView& sv) {
     const std::string& t = sv.input.text;
@@ -490,18 +466,8 @@ inline void after_edit(SessionView& sv) {
 
 // ── keyboard in menus ────────────────────────────────────────────────────
 
-/// The next row a menu's keyboard focus can land on, from `from`, going `dir`.
-inline int menu_step(const std::vector<MenuEntry>& items, int from, int dir) {
-    const int n = static_cast<int>(items.size());
-    if (n == 0) return -1;
-    int i = from;
-    for (int k = 0; k < n; ++k) {
-        i = i < 0 ? (dir > 0 ? 0 : n - 1) : (i + dir + n) % n;
-        const MenuEntry& e = items[static_cast<std::size_t>(i)];
-        if (e.kind != MenuEntry::separator && e.sensitive) return i;
-    }
-    return -1;
-}
+using ircpp::ui::nav::close_popup;
+inline int menu_step(const std::vector<MenuEntry>& items, int from, int dir) { return ircpp::ui::nav::step(items, from, dir); }
 
 /// A main-menu choice that lives in a submenu (Channel Switcher, Network Meters).
 inline void pick_sub(MainWindowState& w, const MenuEntry& e) {
@@ -513,11 +479,6 @@ inline void pick_sub(MainWindowState& w, const MenuEntry& e) {
     else if (l == "Text") w.menu.meters = 2;
     else if (l == "Both") w.menu.meters = 3;
     w.menu_open = -1; w.sub_open = -1; w.menu_sub_hover = -1;
-}
-
-inline void close_popup(MainWindowState& w) {
-    w.popup_at.reset(); w.popup.clear();
-    w.popup_hover = -1; w.popup_sub = -1; w.popup_sub_hover = -1; w.popup_sub2 = -1;
 }
 
 inline void menu_key(State& s, Key k) {
@@ -975,7 +936,7 @@ inline State make_scene(std::string_view name, Vec2 size) {
     };
     if (name == "url-menu") { popup(url_menu("https://github.com/1ay1/ircpp"), {420, 96}, 2); w.sess.chat.hover_url_line = 2; }
     if (name == "chan-menu") popup(chan_menu("#ircpp", true, true, true), {330, 96}, 3);
-    if (name == "tab-menu") popup(tab_menu("#hexchat", TabKind::channel, {.autojoin = true}), {70, 70}, 3, 3);
+    if (name == "tab-menu") popup(tab_menu("#cpp", TabKind::channel, {.autojoin = true}), {70, 70}, 3, 3);
     if (name == "input-menu" || name == "input-colors") {
         w.sess.input.text = "teh logs are in";
         w.sess.input.misspelled = spell_ranges(w.sess.input.text);

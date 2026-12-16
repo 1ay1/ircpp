@@ -74,6 +74,7 @@ public:
     [[nodiscard]] const Line* by_msgid(SessionId, std::string_view msgid) const;
     bool send_typing = true;     ///< let others see you typing
     bool fetch_history = true;   ///< fetch missed messages on join (chathistory)
+    bool auto_reconnect = true;  ///< a dropped connection comes back by itself (with backoff)
 
     // ── the windows' requests ──────────────────────────────────────────
     /// LIST, for the Channel List window (the reply isn't printed).

@@ -34,8 +34,17 @@ Settings and networks are saved in
 
 ### What works
 
-- TLS (certificate and host name checked) or plain text, non-blocking connect, a
-  flood-control queue (8 lines at once, then one a second), lag probes and ping timeouts
+- the connection: TLS 1.2+ (certificate and host name checked, SNI; a
+  self-signed certificate can be trusted per network) or plain text;
+  Happy Eyeballs (IPv6 and IPv4 raced, a new attempt every 250 ms, so a dead
+  route doesn't stall the connect); TCP keepalive and no-delay; a flood-control
+  queue (8 lines at once, then one a second, lines sent as soon as the budget
+  allows); lag probes and ping timeouts; a dropped connection reconnects by
+  itself with exponential backoff and jitter (2 s, 4 s … up to 5 minutes;
+  `/disconnect` stops it, `/reconnect` goes now) and rejoins its channels
+- `ircpp --probe host` and `ircpp --probe-bouncer host[:port] user password
+  [network]` check a server or a bouncer from the command line (the latter is
+  exactly what Stay Online does, then the login of the network's entry)
 - registration with IRCv3 capabilities: `multi-prefix`, `away-notify`,
   `account-notify`, `extended-join`, `server-time`, `chghost`, `message-tags`,
   `userhost-in-names`, `invite-notify`, `cap-notify`, `batch`, `echo-message`,

@@ -186,6 +186,9 @@ struct Server {
     std::optional<Time> ison_sent;    ///< friends polled by ISON (no MONITOR)
     std::vector<std::pair<std::string, std::string>> batches;   ///< open BATCHes: ref -> "type target"
     std::optional<Time> left_at;      ///< when the last connection ended (what to fetch on the next)
+    std::optional<Time> retry_at;     ///< dropped: when to connect again
+    int           retries = 0;        ///< drops in a row (the backoff)
+    bool          user_quit = false;  ///< you disconnected: don't come back by yourself
 
     [[nodiscard]] bool has_cap(std::string_view c) const {
         return std::ranges::find(caps, c) != caps.end();

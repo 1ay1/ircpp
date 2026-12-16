@@ -57,6 +57,22 @@ struct Address {
     else if (s.starts_with("irc://")) { s.remove_prefix(6); scheme_plain = true; }
     while (!s.empty() && s.back() == '/') s.remove_suffix(1);
     if (s.empty()) return std::nullopt;
+    // [2001:db8::1]:6697 or a bare IPv6 address
+    if (s.starts_with('[')) {
+        const auto close = s.find(']');
+        if (close == std::string_view::npos || close == 1) return std::nullopt;
+        a.host = std::string{s.substr(1, close - 1)};
+        if (close + 1 < s.size()) {
+            if (s[close + 1] != ':') return std::nullopt;
+            int p = 0;
+            const auto [ptr, ec] = std::from_chars(s.data() + close + 2, s.data() + s.size(), p);
+            if (ec != std::errc{} || ptr != s.data() + s.size() || p <= 0 || p > 65535) return std::nullopt;
+            a.port = static_cast<std::uint16_t>(p);
+        }
+        a.tls = scheme_tls || (!scheme_plain && a.port != 6667);
+        return a;
+    }
+    if (std::ranges::count(s, ':') > 1) { a.host = std::string{s}; a.tls = !scheme_plain; return a; }
     std::string_view host = s;
     if (const auto colon = s.rfind(':'); colon != std::string_view::npos && s.find(':') == colon) {
         int p = 0;

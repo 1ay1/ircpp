@@ -418,6 +418,22 @@ void test_sts() {
         return x != nullptr && x->tls && x->port == 6697;
     });
     check(reconnects && c.server(id)->cfg.tls, "STS on a plain connection: back on TLS, on its port");
+
+    // a dropped connection comes back by itself, later each time; one you closed doesn't
+    const core::Time t0 = core::Clock::now();
+    (void)c.on_close(id, "connection reset", t0);
+    const auto& srv = *c.server(id);
+    check(srv.retry_at.has_value() && *srv.retry_at > t0, "a drop schedules a reconnect");
+    check(c.tick(t0).empty() || std::ranges::none_of(c.tick(t0), [](const core::Effect& e) { return std::holds_alternative<core::fx::Connect>(e); }),
+          "not before its time");
+    const auto again = c.tick(*srv.retry_at + std::chrono::seconds{1});
+    check(std::ranges::any_of(again, [](const core::Effect& e) { return std::holds_alternative<core::fx::Connect>(e); }), "then it reconnects");
+    (void)c.on_close(id, "connection reset", t0);
+    const auto second = *c.server(id)->retry_at - t0;
+    check(second > std::chrono::seconds{2}, "and waits longer the next time");
+    (void)c.connect(id, t0);
+    (void)c.disconnect(id, "bye", t0);
+    check(!c.server(id)->retry_at.has_value(), "/disconnect means stay disconnected");
 }
 
 }  // namespace

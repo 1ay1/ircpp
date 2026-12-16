@@ -10,6 +10,7 @@
 #include <mutex>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 #if defined(_WIN32)
 #error "ircpp's network link is POSIX-only for now"
@@ -259,30 +260,84 @@ void Link::run(std::stop_token stop, const std::function<void(Event)>& emit) {
         return finish(std::format("can't resolve {}: {}", ep_.host, ::gai_strerror(rc)));
     std::unique_ptr<addrinfo, decltype(&::freeaddrinfo)> addrs{res, &::freeaddrinfo};
 
+    // Happy Eyeballs (RFC 8305): the addresses interleaved by family, a new
+    // attempt every 250 ms while earlier ones are still pending, the first
+    // to connect wins. A dead IPv6 route costs a quarter second, not 15.
+    std::vector<addrinfo*> order;
+    {
+        std::vector<addrinfo*> v6, v4;
+        for (addrinfo* a = res; a != nullptr; a = a->ai_next) (a->ai_family == AF_INET6 ? v6 : v4).push_back(a);
+        for (std::size_t i = 0; i < std::max(v6.size(), v4.size()); ++i) {
+            if (i < v6.size()) order.push_back(v6[i]);
+            if (i < v4.size()) order.push_back(v4[i]);
+        }
+    }
+    struct Attempt { Fd fd; std::string host; };
+    std::vector<Attempt> pending;
     Fd sock;
     std::string address, last_error = "no addresses";
-    for (addrinfo* a = res; a != nullptr && !sock && !stopping(); a = a->ai_next) {
-        Fd s{::socket(a->ai_family, a->ai_socktype, a->ai_protocol)};
-        if (!s) { last_error = errno_text(); continue; }
-        nonblocking(s.get());
+    const auto deadline = steady::now() + std::chrono::seconds{15};
+    std::size_t next = 0;
+    auto next_start = steady::now();
+    while (!sock && !stopping() && steady::now() < deadline && (next < order.size() || !pending.empty())) {
+        // start the next address when it's due (or nothing is pending)
+        if (next < order.size() && (pending.empty() || steady::now() >= next_start)) {
+            addrinfo* a = order[next++];
+            next_start = steady::now() + std::chrono::milliseconds{250};
+            Fd s{::socket(a->ai_family, a->ai_socktype, a->ai_protocol)};
+            if (!s) { last_error = errno_text(); continue; }
+            nonblocking(s.get());
 #ifdef SO_NOSIGPIPE
-        const int one = 1;
-        ::setsockopt(s.get(), SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+            const int on = 1;
+            ::setsockopt(s.get(), SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
 #endif
-        char host[NI_MAXHOST] = "?";
-        ::getnameinfo(a->ai_addr, a->ai_addrlen, host, sizeof host, nullptr, 0, NI_NUMERICHOST);
-        if (::connect(s.get(), a->ai_addr, a->ai_addrlen) != 0 && errno != EINPROGRESS) { last_error = errno_text(); continue; }
-        if (!wait_for(s.get(), POLLOUT, 15000)) { last_error = stopping() ? "cancelled" : "timed out"; continue; }
-        int err = 0;
-        socklen_t len = sizeof err;
-        ::getsockopt(s.get(), SOL_SOCKET, SO_ERROR, &err, &len);
-        if (err != 0) { last_error = errno_text(err); continue; }
-        address = host;
-        sock = std::move(s);
+            char host[NI_MAXHOST] = "?";
+            ::getnameinfo(a->ai_addr, a->ai_addrlen, host, sizeof host, nullptr, 0, NI_NUMERICHOST);
+            if (::connect(s.get(), a->ai_addr, a->ai_addrlen) != 0 && errno != EINPROGRESS) { last_error = errno_text(); continue; }
+            pending.push_back({std::move(s), host});
+            continue;
+        }
+        // wait for any of them (or the next start, or a stop)
+        std::vector<pollfd> p;
+        for (const Attempt& at : pending) p.push_back({at.fd.get(), POLLOUT, 0});
+        p.push_back({im.wake_r.get(), POLLIN, 0});
+        const auto until = next < order.size() ? std::min(next_start, deadline) : deadline;
+        const int wait = static_cast<int>(std::max<long long>(0, std::chrono::duration_cast<std::chrono::milliseconds>(until - steady::now()).count()));
+        if (::poll(p.data(), static_cast<nfds_t>(p.size()), wait) < 0 && errno != EINTR) { last_error = errno_text(); break; }
+        if (p.back().revents & POLLIN) im.drain_wake();
+        for (std::size_t i = pending.size(); i-- > 0;) {
+            if ((p[i].revents & (POLLOUT | POLLERR | POLLHUP)) == 0) continue;
+            int err = 0;
+            socklen_t len = sizeof err;
+            ::getsockopt(pending[i].fd.get(), SOL_SOCKET, SO_ERROR, &err, &len);
+            if (err != 0) { last_error = errno_text(err); pending.erase(pending.begin() + static_cast<std::ptrdiff_t>(i)); continue; }
+            if (!sock) { address = pending[i].host; sock = std::move(pending[i].fd); }
+        }
     }
+    pending.clear();   // the losers are closed
+    if (!sock && stopping()) return finish("cancelled");
+    if (!sock && steady::now() >= deadline) last_error = "timed out";
     if (!sock) return finish(std::format("can't connect to {}: {}", ep_.host, last_error));
     const int one = 1;
     ::setsockopt(sock.get(), IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    // keepalive: a link that died quietly (a laptop sleeping, a NAT that forgot
+    // us) is found in about a minute and a half, not hours
+    ::setsockopt(sock.get(), SOL_SOCKET, SO_KEEPALIVE, &one, sizeof one);
+    {
+        const int idle = 60, intvl = 10, cnt = 3;
+#ifdef TCP_KEEPALIVE
+        ::setsockopt(sock.get(), IPPROTO_TCP, TCP_KEEPALIVE, &idle, sizeof idle);
+#elif defined(TCP_KEEPIDLE)
+        ::setsockopt(sock.get(), IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof idle);
+#endif
+#ifdef TCP_KEEPINTVL
+        ::setsockopt(sock.get(), IPPROTO_TCP, TCP_KEEPINTVL, &intvl, sizeof intvl);
+#endif
+#ifdef TCP_KEEPCNT
+        ::setsockopt(sock.get(), IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof cnt);
+#endif
+        (void)idle; (void)intvl; (void)cnt;
+    }
 
     Stream st{std::move(sock)};
     std::string err;
@@ -312,7 +367,7 @@ void Link::run(std::stop_token stop, const std::function<void(Event)>& emit) {
     bool want_read_for_write = false;   // TLS renegotiation: a write that needs a read
 
     for (;;) {
-        // refill the flood bucket, then move a line out of the queue
+        // refill the flood bucket, then move every line it allows out of the queue
         const auto now = steady::now();
         tokens = std::min(burst, tokens + std::chrono::duration<double>(now - refilled).count() * per_second);
         refilled = now;
@@ -320,8 +375,9 @@ void Link::run(std::stop_token stop, const std::function<void(Event)>& emit) {
         std::size_t depth = 0;
         {
             std::lock_guard lk{im.mu};
-            if (outbuf.empty() && !im.queue.empty() && tokens >= 1.0) {
-                outbuf = std::move(im.queue.front()) + "\r\n";
+            while (!im.queue.empty() && tokens >= 1.0 && outbuf.size() < 16384) {
+                outbuf += std::move(im.queue.front());
+                outbuf += "\r\n";
                 im.queue.pop_front();
                 tokens -= 1.0;
             }
@@ -360,12 +416,12 @@ void Link::run(std::stop_token stop, const std::function<void(Event)>& emit) {
         if (eof) return finish("the server closed the connection");
         if (st.buffered()) continue;
 
-        // sleep until the socket, a wake-up, or the next flood token
+        // sleep until the socket, a wake-up, or the next flood token (not at
+        // all while lines are waiting and the bucket has room for them)
         short events = POLLIN;
         if (!outbuf.empty() && !want_read_for_write) events |= POLLOUT;
         int timeout = closing ? 3000 : -1;
-        if (outbuf.empty() && depth > 0 && tokens < 1.0)
-            timeout = static_cast<int>((1.0 - tokens) / per_second * 1000.0) + 1;
+        if (depth > 0 && outbuf.size() < 16384) timeout = tokens >= 1.0 ? 0 : static_cast<int>((1.0 - tokens) / per_second * 1000.0) + 1;
         pollfd p[2] = {{st.fd(), events, 0}, {im.wake_r.get(), POLLIN, 0}};
         const int r = ::poll(p, 2, timeout);
         if (p[1].revents & POLLIN) im.drain_wake();

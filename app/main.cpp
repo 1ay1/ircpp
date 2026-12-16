@@ -2261,6 +2261,40 @@ int probe(core::NetworkConfig cfg) {
     return welcomed > 0 ? 0 : 1;
 }
 
+/// `ircpp --probe-bouncer host[:port] user password [network]`: the Stay
+/// Online check against a real bouncer, then (with a network) the login
+/// its Network List entry would make. No window.
+int probe_bouncer(std::string addr, std::string user, std::string pass, std::string network) {
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    Model m;
+    BouncerSetup& b = m.tools.bnc;
+    b.v.host = addr;
+    b.v.user = user;
+    b.v.password = pass;
+    b.v.trust = std::getenv("IRCPP_TRUST") != nullptr;   // trust a self-signed certificate
+    const auto a = bnc::parse_address(addr);
+    if (!a) { std::printf("not an address: %s\n", addr.c_str()); return 2; }
+    bnc::start(m, bnc::Goal::login, *a);
+    std::printf("-- %s\n", b.v.status_text.c_str());
+    std::shared_ptr<net::Link> link = b.link;
+    link->run(std::stop_token{}, [&](net::Event ev) {
+        if (b.link != link) { link->close(); return; }
+        std::visit(overloaded{
+            [&](net::ev::Opened& o) { std::printf("-- connected to %s\n", o.address.c_str()); bnc::on_open(m); },
+            [&](net::ev::Line& l) { std::printf("<< %s\n", l.text.c_str()); bnc::on_line(m, l.text); },
+            [&](net::ev::Closed& c) { std::printf("-- closed: %s\n", c.reason.c_str()); bnc::on_close(m, c.reason); },
+            [&](net::ev::Queued&) {},
+        }, ev);
+    });
+    std::printf("== %s\n", b.v.status_text.c_str());
+    if (b.v.status != BncStatus::ok) return 1;
+    if (network.empty()) return 0;
+    // the entry it would make, connected for real by the client
+    core::NetworkConfig cfg = bnc::entry_for(b, *a, network);
+    cfg.nick = user;
+    return probe(cfg);
+}
+
 }  // namespace
 }  // namespace ircpp::app
 
@@ -2287,6 +2321,11 @@ int main(int argc, char** argv) {
         else if (a == "--png") png = next();
         else if (a == "--connect") connect = next();
         else if (a == "--probe") probe_host = next();
+        else if (a == "--probe-bouncer") {
+            std::string addr = next(), user = next(), pass = next();
+            std::string net = i + 1 < argc && argv[i + 1][0] != '-' ? next() : std::string{};
+            return probe_bouncer(addr, user, pass, net);
+        }
         else if (a == "--nick") nick = next();
         else if (a == "--join") join = next();
         else if (a == "--dpi") dpi = std::strtof(next().c_str(), nullptr);

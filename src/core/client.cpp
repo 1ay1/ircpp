@@ -399,6 +399,8 @@ Effects Client::connect(ServerId id, Time now) {
     Effects out;
     if (srv->state != LinkState::offline) out.push_back(fx::Disconnect{id});
     srv->state = LinkState::connecting;
+    srv->retry_at.reset();
+    srv->user_quit = false;
     srv->nick = srv->cfg.nick;
     srv->caps.clear();
     srv->offered_caps.clear();
@@ -416,7 +418,10 @@ Effects Client::disconnect(ServerId id, std::string_view reason, Time now) {
     if (srv->state != LinkState::connecting)
         out.push_back(fx::Send{id, "QUIT :" + std::string{reason.empty() ? std::string_view{srv->cfg.quit_message} : reason}});
     out.push_back(fx::Disconnect{id});
+    srv->user_quit = true;   // you asked for it: no reconnecting
     for (auto e : on_close(id, "you disconnected", now)) out.push_back(std::move(e));
+    srv->retry_at.reset();
+    srv->retries = 0;
     return out;
 }
 
@@ -452,6 +457,17 @@ Effects Client::on_close(ServerId id, std::string_view reason, Time now) {
             ++s.members_rev;
         }
         print(s, Ev::disconnected, {std::string{reason}}, now);
+    }
+    // dropped, not left: try again, waiting longer each time (2 s, 4 s ... 5 min,
+    // with a little jitter so a netsplit's clients don't all come back at once)
+    if (!srv->user_quit && auto_reconnect) {
+        ++srv->retries;
+        const int base = 1 << std::min(srv->retries, 8);   // 2 .. 256
+        const int jitter = static_cast<int>((static_cast<unsigned>(srv->generation) * 2654435761u >> 28) % 3);
+        const auto wait = std::chrono::seconds{std::min(base + jitter, 300)};
+        srv->retry_at = now + wait;
+        print(server_tab(*srv), Ev::server_text, {std::format("Reconnecting in {} seconds (try {}). /reconnect now, or /disconnect to stop.",
+                                                              wait.count(), srv->retries)}, now);
     }
     return {};
 }
@@ -618,6 +634,10 @@ Effects Client::close(SessionId id, Time now) {
 Effects Client::tick(Time now) {
     Effects out = std::move(outbox_);
     outbox_.clear();
+    // dropped connections whose wait is over
+    for (Server& srv : servers_)
+        if (srv.state == LinkState::offline && srv.retry_at && now >= *srv.retry_at)
+            for (auto e : connect(srv.id, now)) out.push_back(std::move(e));
     // typing notices expire
     for (Session& s : sessions_)
         if (std::erase_if(s.typing, [&](const auto& t) { return t.second <= now; }) > 0) touch(s);
@@ -768,6 +788,7 @@ void Client::on_authenticate(In& in) {
 void Client::registered(In& in) {
     Server& srv = in.srv;
     srv.state = LinkState::online;
+    srv.retries = 0;   // in: the next drop starts the backoff over
     srv.nick = in.m.param(0);
     srv.name = in.m.source.nick;
     srv.ping_sent.reset();

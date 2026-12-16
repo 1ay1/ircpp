@@ -105,7 +105,7 @@ inline void cmd_reveal(CmdPopupState& s, float fs) {
         Node r = (h(text_owned(it.name) | font(fs) | bold | fg(ink) | width(name_w),
                     text_owned(it.middle) | font(fs) | fg(sel ? ink.fade(0.9f) : k.fg.fade(0.75f)) | width(mid_w) | ellipsis,
                     text_owned(it.desc) | font(fs) | fg(sel ? ink.fade(0.85f) : k.fg.fade(0.55f)) | ellipsis | grow(1, 1) | min_size(0, 0))
-                  | gap(col_gap) | align(Align::center) | pad(0, cell_pad) | height(row_h) | fill_width() | radius(modern ? 6.0f : 0.0f)
+                  | gap(col_gap) | align(Align::center) | pad(0, cell_pad) | height(row_h) | fill_width() | radius(L.r(modern ? 6.0f : 0.0f))
                   | bg(sel ? k.selected_bg : hov ? k.fg.fade(0.06f) : k.base.fade(0.0f))).build();
         r.style().id = node_id(id, i);
         r.style().cursor = CursorShape::arrow;
@@ -130,7 +130,7 @@ inline void cmd_reveal(CmdPopupState& s, float fs) {
                              | font(small) | fg(k.fg.fade(0.45f)) | wrap_text | pad(5, cell_pad, 2, cell_pad))
                        | fill_width()).build());
     if (modern)
-        return (v_list(std::move(col)) | pad(inset) | width(w) | radius(10) | bg(paint::raised(L)) | border(1, paint::hair(L, 0.13f))
+        return (v_list(std::move(col)) | pad(inset) | width(w) | radius(L.r(10)) | bg(paint::raised(L)) | border(1, paint::hair(L, 0.13f))
                 | shadow(18, colors::black.fade(L.dark ? 0.5f : 0.16f), {0, 6})).build();
     return (v_list(std::move(col)) | width(w) | bg(k.base) | border(1, k.fg.fade(0.3f))).build();
 }

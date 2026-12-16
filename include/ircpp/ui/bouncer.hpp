@@ -426,7 +426,7 @@ struct StayOnline {
             if (i > 0) out.push_back((h(box() | height(1) | grow() | bg(rule)) | pad(0, 0, 0, 14) | fill_width()).build());
             out.push_back(std::move(rows[i]));
         }
-        return (v_list(std::move(out)) | fill_width() | radius(L.modern() ? 10.0f : L.skin->radius) | bg(card_bg)
+        return (v_list(std::move(out)) | fill_width() | radius(L.r(L.modern() ? 10.0f : L.skin->radius)) | bg(card_bg)
                 | border(1, L.modern() ? paint::hair(L, 0.1f) : k.borders) | clip).build();
     };
     const auto para = [&](std::string_view t, Rgb ink) { return Node(text_owned(std::string{t}) | font(L.ui_size) | fg(ink) | wrap_text); };
@@ -446,9 +446,9 @@ struct StayOnline {
         if (st == BncStatus::none || t.empty()) return gap_box(0, 0);
         const Rgb ink = st == BncStatus::ok ? ok_ink : st == BncStatus::no ? k.destructive : dim;
         const char* mark = st == BncStatus::ok ? "\u2713" : st == BncStatus::no ? "\u2715" : "\u2026";
-        return (h(h(text_owned(mark) | font(L.ui_size) | bold | fg(ink)) | center | size(20, 20) | pill | bg(ink.fade(0.14f)),
+        return (h(h(text_owned(mark) | font(L.ui_size) | bold | fg(ink)) | center | size(20, 20) | radius(L.r(999)) | bg(ink.fade(0.14f)),
                   text_owned(t) | font(L.ui_size) | fg(st == BncStatus::wait ? dim : k.fg) | wrap_text | grow(1, 1) | min_size(0, 0))
-                | gap(10) | align(Align::start) | pad(10, 12) | radius(8) | bg(ink.fade(0.07f)) | fill_width()).build();
+                | gap(10) | align(Align::start) | pad(10, 12) | radius(L.r(8)) | bg(ink.fade(0.07f)) | fill_width()).build();
     };
     const auto heading = [&](std::string_view t, std::string_view sub) {
         return (h(node(logo(44)),
@@ -478,7 +478,7 @@ struct StayOnline {
                     std::string nets;
                     for (const auto& n : b.nets) nets += (nets.empty() ? "" : ", ") + n;
                     const bool on = b.online > 0;
-                    rows.push_back((h(h(box() | size(8, 8) | pill | bg(on ? ok_ink : k.fg.fade(0.3f))) | center | size(14, 14),
+                    rows.push_back((h(h(box() | size(8, 8) | radius(L.r(999)) | bg(on ? ok_ink : k.fg.fade(0.3f))) | center | size(14, 14),
                                       v(label_c(u, b.host, k.fg) | bold,
                                         text_owned(std::format("{} \u00b7 {}", on ? std::format("{} of {} connected", b.online, b.nets.size())
                                                                                   : std::string{"not connected"}, nets))
@@ -495,7 +495,7 @@ struct StayOnline {
             const auto choice = [&](std::size_t i, std::string_view glyph, std::string_view title, std::string_view what) {
                 const bool hov = u.hov("so-choice", i);
                 Node c = (h(h(text_owned(std::string{glyph}) | font(L.ui_size * 1.2f) | bold | fg(k.selected_bg)) | center | size(36, 36)
-                              | radius(10) | bg(k.selected_bg.fade(0.12f)),
+                              | radius(L.r(10)) | bg(k.selected_bg.fade(0.12f)),
                             v(label_c(u, title, k.fg) | bold, text_owned(std::string{what}) | font(small) | fg(dim) | wrap_text)
                                 | gap(3) | grow(1, 1) | min_size(0, 0),
                             node(chevron('r', k.fg.fade(0.45f), 14)))
@@ -621,7 +621,7 @@ struct StayOnline {
                 const bool hot = u.hov("so-link", i);
                 Node l = hot ? Node(text_owned(names[i]) | font(L.ui_size) | fg(k.selected_bg) | underline)
                              : Node(text_owned(names[i]) | font(L.ui_size) | fg(k.selected_bg));
-                Node w = (h(node(std::move(l))) | pad(3, 6) | radius(5) | bg(hot ? k.selected_bg.fade(0.1f) : k.bg.fade(0.0f))).build();
+                Node w = (h(node(std::move(l))) | pad(3, 6) | radius(L.r(5)) | bg(hot ? k.selected_bg.fade(0.1f) : k.bg.fade(0.0f))).build();
                 w.style().id = node_id("so-link", i);
                 w.style().cursor = CursorShape::pointer;
                 links.push_back(std::move(w));

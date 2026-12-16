@@ -205,7 +205,7 @@ struct NickInfo {
         const float w = menubar_item_width(u, menus[i].title), hh = menubar_height(u);
         Node t = u.L.modern()
             // modern: the open title sits in a soft pill
-            ? (h(h(label_c(u, menus[i].title, k.fg)) | center | pad(0, 7) | height(hh - 6) | radius(5)
+            ? (h(h(label_c(u, menus[i].title, k.fg)) | center | pad(0, 7) | height(hh - 6) | radius(u.L.r(5))
                  | bg(is_open ? k.fg.fade(0.1f) : hov ? k.fg.fade(0.05f) : k.bg.fade(0.0f))) | center | size(w, hh)).build()
             : u.L.gtk2()
             // GTK2: the open title is lit like a menu item
@@ -310,7 +310,7 @@ struct MenuPaint {
         const bool hot = live && u.hov(aid);
         Node a = (h(node(paint::arrow(u.L, up ? 'u' : 'd', live ? k.fg.fade(hot ? 1.0f : 0.7f) : k.fg.fade(0.25f), 12)))
                   | center | height(menu_scroller_height()) | fill_width()
-                  | bg(hot ? k.fg.fade(0.06f) : k.bg.fade(0.0f)) | radius(4)).build();
+                  | bg(hot ? k.fg.fade(0.06f) : k.bg.fade(0.0f)) | radius(u.L.r(4))).build();
         a.style().id = node_id(aid);
         a.style().cursor = CursorShape::arrow;
         return a;

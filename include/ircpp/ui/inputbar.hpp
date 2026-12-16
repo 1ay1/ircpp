@@ -98,7 +98,7 @@ struct InputState {
         if (L.prefs.input_icon && s.prefix != Prefix::none && !L.modern()) { row.push_back(ulist_icon(s.prefix)); used += 19; }
         Node face = L.modern()
             ? (h(label_c(u, s.nick, s.away ? L.pal[COL_AWAY] : L.pal.fg().fade(0.85f)) | bold)
-               | center | pad(0, 12) | height(L.skin->control_h + 6) | radius(L.skin->radius + 2)
+               | center | pad(0, 12) | height(L.skin->control_h + 6) | radius(L.r(L.skin->radius + 2))
                | bg(u.hov(id_nick) ? mix(L.pal.bg(), L.pal.fg(), 0.1f) : mix(L.pal.bg(), L.pal.fg(), 0.055f))).build()
             : button_face(u, Node(label_c(u, s.nick, s.away ? L.pal[COL_AWAY] : L.ui.fg)), u.hov(id_nick), u.prs(id_nick),
                           {.pad_x = 4, .pad_y = 1, .min_height = 20});

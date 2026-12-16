@@ -104,6 +104,9 @@ struct Look {
     /// Tighter spacing (the default theme): `roomy` normally, `tight` when compact.
     [[nodiscard]] bool compact() const { return skin->compact; }
     [[nodiscard]] float dense(float roomy, float tight) const { return skin->compact ? tight : roomy; }
+    /// A corner of `v` px as this theme draws it: a square-cornered theme
+    /// (radius 2 or less) caps every corner at its own radius, pills too.
+    [[nodiscard]] float r(float v) const { return skin->radius <= 2.0f ? std::min(v, skin->radius) : v; }
     /// shade(bg, k): the engines' derived greys
     [[nodiscard]] Rgb shade(float k) const { return ircpp::ui::shade(ui.bg, k); }
     /// a classic scrollbar's width (0 with overlay scrollbars)

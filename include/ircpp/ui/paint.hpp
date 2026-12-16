@@ -48,20 +48,20 @@ enum class State { normal, hover, pressed, insensitive };
     const bool down = st == State::pressed, hov = st == State::hover, off = st == State::insensitive;
     if (destructive) {
         const Rgb f = down ? darken(k.destructive, 0.08f) : hov ? lighten(k.destructive, 0.06f) : k.destructive;
-        if (L.modern()) return Node(node(std::move(n)) | radius(r) | bg(off ? f.fade(0.5f) : f) | shadow(2, drop(L, 0.1f), {0, 1}));
+        if (L.modern()) return Node(node(std::move(n)) | radius(L.r(r)) | bg(off ? f.fade(0.5f) : f) | shadow(2, drop(L, 0.1f), {0, 1}));
         return Node(node(std::move(n)) | radius(r) | bg(off ? f.fade(0.6f) : f) | border(1, darken(k.destructive, 0.08f)));
     }
     if (L.modern()) {
         if (is_default) {
             const Rgb a = k.selected_bg;
             const Rgb f = down ? darken(a, 0.07f) : hov ? lighten(a, 0.05f) : a;
-            auto b = node(std::move(n)) | radius(r) | bg(off ? f.fade(0.45f) : f) | border(1, darken(a, 0.05f));
+            auto b = node(std::move(n)) | radius(L.r(r)) | bg(off ? f.fade(0.45f) : f) | border(1, darken(a, 0.05f));
             if (off || down) return Node(std::move(b));
             return Node(std::move(b) | shadow(3, a.fade(0.3f), {0, 1}));
         }
         const Rgb face = raised(L);
         const Rgb f = down ? mix(face, k.fg, 0.1f) : hov ? mix(face, k.fg, 0.045f) : face;
-        auto b = node(std::move(n)) | radius(r) | bg(f) | border(1, hair(L, hov ? 0.2f : 0.15f));
+        auto b = node(std::move(n)) | radius(L.r(r)) | bg(f) | border(1, hair(L, hov ? 0.2f : 0.15f));
         if (off) return Node(std::move(b) | opacity(0.55f));
         if (down) return Node(std::move(b));
         return Node(std::move(b) | shadow(2, drop(L), {0, 1}));
@@ -93,7 +93,7 @@ enum class State { normal, hover, pressed, insensitive };
 [[nodiscard]] inline Node field(const Look& L, Node n, Rgb fill, bool focus, bool sensitive, bool square = false) {
     const Chrome& k = L.ui;
     if (L.modern()) {
-        auto b = node(std::move(n)) | radius(square ? L.skin->radius + 2 : L.skin->radius) | bg(sensitive ? fill : mix(fill, k.bg, 0.6f))
+        auto b = node(std::move(n)) | radius(L.r(square ? L.skin->radius + 2 : L.skin->radius)) | bg(sensitive ? fill : mix(fill, k.bg, 0.6f))
                | border(1, focus ? k.selected_bg : hair(L, square ? 0.08f : 0.16f));
         if (focus) return Node(std::move(b) | shadow(4, k.selected_bg.fade(0.35f), {0, 0}));
         return Node(std::move(b));
@@ -129,14 +129,14 @@ enum class State { normal, hover, pressed, insensitive };
     if (L.modern()) {
         if (in_menu) {
             Node mark = !on ? gap_box(0, 0)
-                      : radio ? (box() | size(6, 6) | pill | bg(menu_ink)).build()
+                      : radio ? (box() | size(6, 6) | radius(L.r(999)) | bg(menu_ink)).build()
                               : Node(text<"\u2713"> | glyph_size(12) | bold | fg(menu_ink));
             return (h(node(std::move(mark))) | center | size(14, 14)).build();
         }
         Node mark = !on ? gap_box(0, 0)
-                  : radio ? (box() | size(6, 6) | pill | bg(k.selected_fg)).build()
+                  : radio ? (box() | size(6, 6) | radius(L.r(999)) | bg(k.selected_fg)).build()
                           : Node(text<"\u2713"> | glyph_size(11) | bold | fg(k.selected_fg));
-        auto b = h(node(std::move(mark))) | center | size(s, s) | radius(radio ? s / 2 : 4.0f)
+        auto b = h(node(std::move(mark))) | center | size(s, s) | radius(L.r(radio ? s / 2 : 4.0f))
                | bg(on ? k.selected_bg : k.base) | border(1, on ? k.selected_bg : hov ? k.selected_bg.fade(0.8f) : hair(L, 0.3f));
         return sensitive ? Node(std::move(b)) : Node(std::move(b) | opacity(0.45f));
     }
@@ -197,7 +197,7 @@ enum class State { normal, hover, pressed, insensitive };
 [[nodiscard]] inline Node menu_item(const Look& L, Node n, bool hot) {
     const Chrome& k = L.ui;
     if (!hot) return n;
-    if (L.modern()) return Node(node(std::move(n)) | radius(5) | bg(k.selected_bg));
+    if (L.modern()) return Node(node(std::move(n)) | radius(L.r(5)) | bg(k.selected_bg));
     if (!L.gtk2()) return Node(node(std::move(n)) | bg(k.selected_bg));
     return Node(node(std::move(n)) | radius(1) | linear_gradient(shade(k.selected_bg, 1.06f), shade(k.selected_bg, 0.9f))
                 | border(1, shade(k.selected_bg, 0.8f)));
@@ -206,7 +206,7 @@ enum class State { normal, hover, pressed, insensitive };
 /// A drop-down menu's body.
 [[nodiscard]] inline Node menu_box(const Look& L, Node n) {
     if (L.modern())
-        return Node(node(std::move(n)) | radius(8) | bg(raised(L)) | border(1, hair(L, 0.13f))
+        return Node(node(std::move(n)) | radius(L.r(8)) | bg(raised(L)) | border(1, hair(L, 0.13f))
                     | shadow(16, colors::black.fade(L.dark ? 0.5f : 0.16f), {0, 6}));
     if (!L.gtk2()) return Node(node(std::move(n)) | bg(L.ui.base) | border(1, colors::black.fade(0.23f)));
     const Rgb fill = L.dark ? L.shade(1.1f) : shade(L.ui.bg, 1.08f);
@@ -231,7 +231,7 @@ enum class State { normal, hover, pressed, insensitive };
     const Chrome& k = L.ui;
     if (L.gtk2()) return Node(node(std::move(n)) | pad(4, 4) | bg(k.tooltip_bg) | border(1, k.tooltip_fg));
     if (L.modern())
-        return Node(node(std::move(n)) | pad(6, 10) | radius(7) | bg(raised(L)) | border(1, hair(L, 0.14f))
+        return Node(node(std::move(n)) | pad(6, 10) | radius(L.r(7)) | bg(raised(L)) | border(1, hair(L, 0.14f))
                     | shadow(10, colors::black.fade(L.dark ? 0.45f : 0.14f), {0, 4}));
     return Node(node(std::move(n)) | pad(6, 10) | radius(6) | bg(k.tooltip_bg.fade(0.97f)) | border(1, k.borders));
 }

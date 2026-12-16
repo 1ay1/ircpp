@@ -539,7 +539,7 @@ namespace detail {
         if (sh.kind == LineShape::day) {
             const Rgb rule = ink0.fade(0.1f);
             row = (h(box() | height(1) | grow() | bg(rule),
-                     h(text_owned(l.text) | font(small) | bold | fg(ink0.fade(0.6f))) | pad(3, 10) | pill | bg(ink0.fade(0.06f)),
+                     h(text_owned(l.text) | font(small) | bold | fg(ink0.fade(0.6f))) | pad(3, 10) | radius(L.r(999)) | bg(ink0.fade(0.06f)),
                      box() | height(1) | grow() | bg(rule))
                    | gap(10) | align(Align::center) | pad(0, 18) | height(own_h) | fill_width()).build();
         } else {
@@ -556,7 +556,7 @@ namespace detail {
                     const int rs = st[r], re = r + 1 < st.size() ? st[r + 1] : n;
                     const int a = std::max(c0, rs), b = std::min(c1, re);
                     if (b <= a) continue;
-                    layer.push_back((box() | size(static_cast<float>(b - a) * space, lh) | radius(2) | bg(L.pal.mark_bg())
+                    layer.push_back((box() | size(static_cast<float>(b - a) * space, lh) | radius(L.r(2)) | bg(L.pal.mark_bg())
                                      | absolute(static_cast<float>(a - rs) * space, static_cast<float>(r) * lh)).build());
                 }
                 layer.push_back(std::move(body));
@@ -578,7 +578,7 @@ namespace detail {
             if (sh.kind == LineShape::message && starts_group[i]) {
                 const Rgb ink = detail::left_ink(L, sp.left, sh.nick, L.pal[nick_color_index(sh.nick)]);
                 const Rgb on = luma(ink) > 0.6f ? hex(0x1a1a1a) : colors::white;
-                gutter = (h(text_owned(detail::initial_of(sh.nick)) | font(av * 0.42f) | bold | fg(on)) | center | size(av, av) | pill
+                gutter = (h(text_owned(detail::initial_of(sh.nick)) | font(av * 0.42f) | bold | fg(on)) | center | size(av, av) | radius(L.r(999))
                           | linear_gradient(lighten(ink, 0.08f), darken(ink, 0.08f))).build();
                 std::vector<Node> head;
                 head.push_back(Node(text_owned(sh.nick) | font(L.ui_size) | bold | fg(ink)));
@@ -586,11 +586,11 @@ namespace detail {
                     const std::string_view role = sh.prefix == '@' ? "op" : sh.prefix == '+' ? "voice" : sh.prefix == '%' ? "halfop"
                                                 : sh.prefix == '&' ? "admin" : "owner";
                     head.push_back((h(text_owned(std::string{role}) | font(std::round(L.ui_size * 0.72f)) | bold | fg(ink))
-                                    | pad(0, 5) | height(15) | center | radius(4) | bg(ink.fade(0.14f))).build());
+                                    | pad(0, 5) | height(15) | center | radius(L.r(4)) | bg(ink.fade(0.14f))).build());
                 }
                 if (l.bot)
                     head.push_back((h(text<"bot"> | font(std::round(L.ui_size * 0.72f)) | bold | fg(L.ui.selected_bg))
-                                    | pad(0, 5) | height(15) | center | radius(4) | bg(L.ui.selected_bg.fade(0.14f))).build());
+                                    | pad(0, 5) | height(15) | center | radius(L.r(4)) | bg(L.ui.selected_bg.fade(0.14f))).build());
                 if (L.prefs.stamp && !when.empty()) head.push_back(Node(text_owned(when) | font(small) | fg(ink0.fade(0.55f))));
                 column.push_back((h_list(std::move(head), 7) | align(Align::center) | height(head_h)).build());
             } else if (sh.kind != LineShape::message) {
@@ -609,7 +609,7 @@ namespace detail {
             const bool is_msg = sh.kind == LineShape::message;
             if (is_msg && !l.reply_nick.empty()) {
                 const bool hot = u.hov(std::string{id} + "-reply", i);
-                Node q = (h(box() | size(2, lh - 6) | radius(1) | bg(L.ui.selected_bg.fade(0.7f)),
+                Node q = (h(box() | size(2, lh - 6) | radius(L.r(1)) | bg(L.ui.selected_bg.fade(0.7f)),
                             text<"\u21aa"> | font(small) | fg(ink0.fade(0.5f)),
                             text_owned(l.reply_nick) | font(small) | bold | fg(L.pal[nick_color_index(l.reply_nick)]),
                             text_owned(l.reply_text.empty() ? std::string{"(a message no longer here)"} : l.reply_text)
@@ -629,7 +629,7 @@ namespace detail {
                     const bool hot = u.hov(std::string{id} + "-react", k);
                     Node c = (h(text_owned(r.emoji) | font(L.ui_size), text_owned(std::to_string(r.count)) | font(small) | bold
                                                                      | fg(r.mine ? L.ui.selected_bg : ink0.fade(0.7f)))
-                              | gap(5) | align(Align::center) | pad(0, 9) | height(24) | pill
+                              | gap(5) | align(Align::center) | pad(0, 9) | height(24) | radius(L.r(999))
                               | bg(r.mine ? L.ui.selected_bg.fade(hot ? 0.24f : 0.16f) : ink0.fade(hot ? 0.12f : 0.07f))
                               | border(1, r.mine ? L.ui.selected_bg.fade(0.6f) : ink0.fade(0.08f))).build();
                     c.style().id = node_id(std::string{id} + "-react", k);
@@ -653,7 +653,7 @@ namespace detail {
         if (marker_shown && static_cast<int>(i) == s.marker_after) {
             const Rgb mk = L.pal[COL_MARKER];
             rows.push_back((h(box() | height(1) | grow() | bg(mk), h(text<"NEW"> | font(std::round(L.ui_size * 0.7f)) | bold | fg(colors::white))
-                                | pad(0, 5) | height(14) | center | radius(4) | bg(mk))
+                                | pad(0, 5) | height(14) | center | radius(L.r(4)) | bg(mk))
                             | align(Align::center) | pad(0, 12, 0, lead) | height(9) | fill_width()).build());
         }
     }
@@ -667,7 +667,7 @@ namespace detail {
     layers.push_back(std::move(text_area));
     if (s.loading_older) {
         Node pill_ = (h(text<"Loading earlier messages\u2026"> | font(std::round(L.ui_size * 0.85f)) | fg(ink0.fade(0.8f)))
-                      | pad(4, 12) | pill | bg(L.pal.bg()) | border(1, ink0.fade(0.12f)) | shadow(6, colors::black.fade(0.15f), {0, 2})).build();
+                      | pad(4, 12) | radius(L.r(999)) | bg(L.pal.bg()) | border(1, ink0.fade(0.12f)) | shadow(6, colors::black.fade(0.15f), {0, 2})).build();
         layers.push_back((v(h(spacer(), node(std::move(pill_)), spacer())) | pad(8) | size(pct(100), pct(100)) | absolute(0, 0)).build());
     }
     if (L.prefs.jump_button && s.scroll.scrollable_y() && !s.scroll.at_bottom()) {
@@ -675,7 +675,7 @@ namespace detail {
         const std::string what = s.new_lines > 0
             ? "\u2193 " + std::to_string(s.new_lines) + (s.new_lines == 1 ? " new message" : " new messages")
             : std::string{"\u2193 Jump to latest"};
-        Node pill_ = (h(text_owned(what) | font(L.ui_size) | bold | fg(L.ui.selected_fg)) | pad(5, 12) | pill
+        Node pill_ = (h(text_owned(what) | font(L.ui_size) | bold | fg(L.ui.selected_fg)) | pad(5, 12) | radius(L.r(999))
                       | bg(hov ? lighten(L.ui.selected_bg, 0.06f) : L.ui.selected_bg)
                       | shadow(8, colors::black.fade(0.25f), {0, 2})).build();
         pill_.style().id = node_id(id, 1);

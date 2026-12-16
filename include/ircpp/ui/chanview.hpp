@@ -127,13 +127,13 @@ struct ChanItem {
                     const std::string n = std::to_string(loud ? c.mentions : c.unread);
                     cells.push_back((h(text_owned(n) | font(std::round(L.ui_size * 0.8f)) | bold
                                        | fg(loud ? L.ui.selected_fg : L.list_fg().fade(0.7f)))
-                                     | center | pad(0, 6) | height(17) | min_size(17, 17) | pill
+                                     | center | pad(0, 6) | height(17) | min_size(17, 17) | radius(L.r(999))
                                      | bg(loud ? L.ui.selected_bg : L.list_fg().fade(0.1f))).build());
                 }
             }
             const bool head = c.kind == ChanKind::server;
             Node pillrow = (h_list(std::move(cells)) | align(Align::center) | pad(0, 8, 0, head ? 10.0f : 12.0f) | height(row_h)
-                            | fill_width() | radius(6)
+                            | fill_width() | radius(L.r(6))
                             | bg(sel ? L.list_sel_bg() : hov ? L.list_fg().fade(0.06f) : L.list_bg().fade(0.0f))).build();
             Node r = (h(node(std::move(pillrow))) | pad(0, 6) | fill_width()).build();
             r.children().front().style().id = node_id(id, static_cast<std::size_t>(i));

@@ -131,7 +131,7 @@ struct ListState {
         if (sel) row = paint::selected_row(u.L, std::move(row), k.selected_bg);
         if (modern) {
             // rows sit inset with rounded ends, like a sidebar's
-            row.style().corners = Corners{5, 5, 5, 5};
+            { const float c = u.L.r(5); row.style().corners = Corners{c, c, c, c}; }
             row = (h(node(std::move(row))) | pad(0, 4) | fill_width()).build();
             row.children().front().style().id = node_id(id, r);
             return row;

@@ -391,7 +391,7 @@ inline constexpr float pref_combo_w = 220;
     std::vector<Node> card;
     const auto flush = [&] {
         if (card.empty()) return;
-        out.push_back((v_list(std::move(card)) | fill_width() | radius(L.modern() ? 10.0f : L.skin->radius) | bg(card_bg)
+        out.push_back((v_list(std::move(card)) | fill_width() | radius(L.r(L.modern() ? 10.0f : L.skin->radius)) | bg(card_bg)
                        | border(1, L.modern() ? paint::hair(L, 0.1f) : k.borders) | clip).build());
         card.clear();
     };
@@ -460,7 +460,7 @@ inline constexpr float pref_combo_w = 220;
                            : hov ? k.fg.fade(0.06f) : k.bg.fade(0.0f);
             Node r = (h(h(text_owned(std::string{pref_icon(p)}) | glyph_size(L.ui_size) | fg(ink.fade(sel ? 1.0f : 0.7f))) | center | width(18),
                         label_c(u, p, ink))
-                      | gap(8) | align(Align::center) | pad(0, 10) | height(L.dense(32, 28)) | fill_width() | radius(L.modern() ? 7.0f : L.skin->radius)
+                      | gap(8) | align(Align::center) | pad(0, 10) | height(L.dense(32, 28)) | fill_width() | radius(L.r(L.modern() ? 7.0f : L.skin->radius))
                       | bg(fill)).build();
             r.style().id = node_id("pref-cat", idx);
             r.style().cursor = CursorShape::arrow;
@@ -648,7 +648,7 @@ inline constexpr std::string_view license_text =
     const Rgb acc = k.selected_bg;
     const Rgb link_ink = L.dark ? (luma(acc) > 0.45f ? acc : shade(acc, 1.3f)) : (luma(acc) > 0.4f ? shade(acc, 0.7f) : acc);
     const auto card = [&](Node n) {
-        return (node(std::move(n)) | fill_width() | radius(10) | bg(L.gtk2() ? k.base : paint::raised(L))
+        return (node(std::move(n)) | fill_width() | radius(L.r(10)) | bg(L.gtk2() ? k.base : paint::raised(L))
                 | border(1, L.gtk2() ? k.borders : paint::hair(L, 0.1f))).build();
     };
     Node body = gap_box(0, 0);
@@ -686,12 +686,12 @@ inline constexpr std::string_view license_text =
         const std::string shown{website.substr(8)};
         Node label_ = hot ? Node(text_owned(shown) | font(L.ui_size) | fg(link_ink) | underline)
                           : Node(text_owned(shown) | font(L.ui_size) | fg(link_ink));
-        Node link = (h(node(std::move(label_))) | pad(3, 8) | radius(6) | bg(hot ? acc.fade(0.1f) : k.bg.fade(0.0f))).build();
+        Node link = (h(node(std::move(label_))) | pad(3, 8) | radius(L.r(6)) | bg(hot ? acc.fade(0.1f) : k.bg.fade(0.0f))).build();
         link.style().id = node_id("about-link");
         link.style().cursor = CursorShape::pointer;
         body = (v(node(logo(72)),
                   text<"ircpp"> | font(L.ui_size * 1.75f) | bold | fg(k.fg) | margin(8, 0, 0, 0),
-                  h(text_owned(std::format("Version {}", version)) | font(small) | fg(dim)) | pad(2, 9) | radius(9)
+                  h(text_owned(std::format("Version {}", version)) | font(small) | fg(dim)) | pad(2, 9) | radius(L.r(9))
                       | bg(k.fg.fade(0.07f)) | margin(2, 0, 0, 0),
                   text<"A fast, friendly IRC client."> | font(L.ui_size) | fg(k.fg) | wrap_text | text_center | margin(10, 0, 0, 0),
                   node(std::move(link)),

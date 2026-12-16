@@ -55,6 +55,7 @@ struct MenuState {
     bool hide_version = false; ///< irc_hide_version (the Usermenu's toggle)
     std::string theme;         ///< the skin in use (skins() id; empty: the default)
     bool dark = false;         ///< its dark colour scheme
+    std::vector<std::string> user_items;   ///< the Usermenu's own entries (empty: the defaults)
 };
 
 namespace detail {
@@ -73,9 +74,17 @@ inline std::string acc(const MenuState& s, std::string_view k) {
 }
 }  // namespace detail
 
-/// The Usermenu: usermenu.conf (its defaults), then "Edit This Menu...".
-[[nodiscard]] inline std::vector<MenuEntry> user_menu(bool hide_version = false) {
+/// The Usermenu: the user's own entries (Settings > the Usermenu list; the
+/// defaults when empty), then "Edit This Menu...".
+[[nodiscard]] inline std::vector<MenuEntry> user_menu(bool hide_version = false, const std::vector<std::string>& items = {}) {
     using E = MenuEntry;
+    if (!items.empty()) {
+        std::vector<MenuEntry> out;
+        for (const std::string& l : items) out.push_back(l == "SEP" ? E::sep() : E{E::item, l});
+        out.push_back(E::sep());
+        out.push_back(E{E::item, "Edit This Menu\u2026"});
+        return out;
+    }
     return {E{E::item, "Leave Channel"}, E{E::item, "Join Channel..."}, E{E::item, "Server Links"},
             E{E::item, "Ping Server"}, E{E::check, "Hide Version", {}, hide_version},
             E::sep(), E{E::item, "Edit This Menu\u2026"}};
@@ -134,7 +143,7 @@ inline std::string acc(const MenuState& s, std::string_view k) {
             E::sep(),
             chk("Marked _Away", s.away, a("Alt+A")),
         }},
-        {"_Usermenu", user_menu(s.hide_version)},
+        {"_Usermenu", user_menu(s.hide_version, s.user_items)},
         {"S_ettings", {
             it("_Preferences"),
             E::sep(),

@@ -100,7 +100,7 @@ struct RawLine {
                         | align(Align::start) | pad(0, 2) | fill_width()).build());
     Node area = (v_list(std::move(rows)) | scroll(sc) | grow(1, 1) | min_size(0, 0) | clip).build();
     area.style().id = node_id("raw");
-    Node box_ = frame(u, (h(node(std::move(area)), node(vscrollbar(u, sc, L.ui.fg, L.ui.bg)))
+    Node box_ = frame(u, (h(node(std::move(area)), node(vscrollbar(u, sc, L.ui.fg, L.ui.bg, "raw-sb")))
                           | fill_both() | bg(L.pal.bg())).build());
     return (v(node(std::move(box_)) | grow(1, 1) | min_size(0, 0),
               node(spread_buttons(u, "raw-btn", {"Clear Raw Log", "Save As..."}, {}, 4)))
@@ -242,6 +242,8 @@ struct JumpToState {
     std::string query;
     std::vector<std::pair<std::string, std::string>> rows;   ///< (name, network); servers: network empty
     int selected = 0;
+    int caret = -1, anchor = -1;          ///< the entry's caret and selection
+    std::vector<float>* xs = nullptr;     ///< written: the entry's caret positions
 };
 
 /// The fuzzy score jumpto.c orders by: a prefix beats a word start beats a
@@ -279,7 +281,9 @@ struct JumpToState {
     for (const auto& [name, net] : jump_matches(s)) ls.rows.push_back({name, net});
     if (!ls.rows.empty()) ls.selected = {std::clamp(s.selected, 0, static_cast<int>(ls.rows.size()) - 1)};
     ls.headers = false;
-    return (v(node(entry(u, "jt-entry", s.query, {.focused = true})),
+    EntryOpts o{.focused = true, .caret = s.caret, .xs = s.xs};
+    if (s.anchor >= 0) { o.sel_from = s.anchor; o.sel_to = s.caret < 0 ? static_cast<int>(s.query.size()) : s.caret; }
+    return (v(node(entry(u, "jt-entry", s.query, o)),
               node(list_view(u, "jt-list", "jt-head", {{"", 0, true}, {"", 0}}, ls)) | grow(1, 1) | min_size(0, 0))
             | gap(4) | pad(4) | fill_both() | bg(u.L.ui.bg)).build();
 }

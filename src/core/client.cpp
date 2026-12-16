@@ -3,10 +3,13 @@
 #include <ircpp/core/client.hpp>
 
 #include <ircpp/irc/ctcp.hpp>
+#include <ircpp/irc/format.hpp>
 #include <ircpp/irc/numeric.hpp>
 
 #include <algorithm>
 #include <array>
+#include <cctype>
+#include <charconv>
 #include <cstdio>
 #include <ctime>
 #include <format>
@@ -48,6 +51,52 @@ constexpr std::uint32_t operator""_cmd(const char* s, std::size_t n) noexcept { 
     for (std::size_t i = from; i < m.params.size(); ++i) {
         if (!out.empty()) out += ' ';
         out += m.params[i];
+    }
+    return out;
+}
+
+/// `*` any run, `?` any one character; both sides already folded.
+[[nodiscard]] bool glob(std::string_view p, std::string_view s) noexcept {
+    std::size_t pi = 0, si = 0, star = std::string_view::npos, mark = 0;
+    while (si < s.size()) {
+        if (pi < p.size() && (p[pi] == '?' || p[pi] == s[si])) { ++pi; ++si; }
+        else if (pi < p.size() && p[pi] == '*') { star = pi++; mark = si; }
+        else if (star != std::string_view::npos) { pi = star + 1; si = ++mark; }
+        else return false;
+    }
+    while (pi < p.size() && p[pi] == '*') ++pi;
+    return pi == p.size();
+}
+
+/// A bare nick or nick!user becomes a full mask.
+[[nodiscard]] std::string full_mask(std::string_view m) {
+    std::string r{m};
+    if (r.find('!') == std::string::npos && r.find('@') == std::string::npos) r += "!*@*";
+    else if (r.find('@') == std::string::npos) r += "@*";
+    else if (r.find('!') == std::string::npos) r = "*!" + r;
+    return r;
+}
+
+/// The links in a line of text (colours stripped): http(s), ftp, irc(s), www.
+[[nodiscard]] std::vector<std::string> find_urls(std::string_view raw) {
+    const std::string text = irc::strip_irc(raw);
+    std::vector<std::string> out;
+    std::size_t i = 0;
+    while (i < text.size()) {
+        std::size_t best = std::string::npos;
+        for (std::string_view k : {"https://", "http://", "ftp://", "ircs://", "irc://", "www."}) {
+            const auto p = text.find(k, i);
+            if (p != std::string::npos && (p == 0 || !std::isalnum(static_cast<unsigned char>(text[p - 1]))) && p < best) best = p;
+        }
+        if (best == std::string::npos) break;
+        std::size_t e = best;
+        while (e < text.size() && !std::isspace(static_cast<unsigned char>(text[e])) && text[e] != '<' && text[e] != '>' && text[e] != '"') ++e;
+        // trailing punctuation belongs to the sentence, a closing bracket to an opened one
+        while (e > best && std::string_view{".,;:!?'"}.find(text[e - 1]) != std::string_view::npos) --e;
+        if (e > best && text[e - 1] == ')' && std::count(text.begin() + static_cast<std::ptrdiff_t>(best), text.begin() + static_cast<std::ptrdiff_t>(e), '(') == 0) --e;
+        const std::string_view u{text.data() + best, e - best};
+        if (u.size() > 8) out.emplace_back(u);
+        i = std::max(e, best + 1);
     }
     return out;
 }
@@ -241,6 +290,7 @@ void Client::touch(Session& s) noexcept {
 void Client::print(Session& s, Ev ev, std::vector<std::string> args, Time at, Activity act, bool hilight) {
     const EventFormat& f = formats_[static_cast<std::size_t>(ev)];
     if (f.format.empty()) return;   // an emptied format silences the event
+    if (!muted.empty() && std::ranges::contains(muted, ev)) return;
     s.lines.push_back({at, ev, format_event(f.format, args), hilight});
     if (s.lines.size() > scrollback) {
         const std::size_t drop = s.lines.size() - scrollback;
@@ -375,6 +425,117 @@ void Client::clear(SessionId id) {
     }
 }
 
+void Client::mark_read(SessionId id) {
+    if (Session* s = session_mut(id)) {
+        s->marker = s->line_count();
+        touch(*s);
+    }
+}
+
+// ── what the windows ask for ───────────────────────────────────────────────────────────────────
+
+Effects Client::request_listing(ServerId id) {
+    Server* srv = server(id);
+    if (srv == nullptr || !srv->online()) return {};
+    srv->listing_quiet = true;
+    srv->listing.clear();
+    srv->listing_open = true;
+    ++srv->listing_rev;
+    ++rev_;
+    return {fx::Send{id, "LIST"}};
+}
+
+Effects Client::request_masks(SessionId sid, char mode) {
+    Session* s = session_mut(sid);
+    if (s == nullptr || s->kind != Kind::channel) return {};
+    const Server* srv = server(s->server);
+    if (srv == nullptr || !srv->online()) return {};
+    ++s->masks_quiet;
+    // an empty list has no entries to clear it: clear it now
+    std::erase_if(s->masks, [&](const MaskEntry& e) { return e.mode == mode; });
+    if (s->masks_open.find(mode) == std::string::npos) s->masks_open += mode;
+    ++s->masks_rev;
+    ++rev_;
+    return {fx::Send{s->server, std::format("MODE {} +{}", s->name, mode)}};
+}
+
+Effects Client::add_friend(std::string_view nick) {
+    if (nick.empty() || std::ranges::contains(friends, nick)) return {};
+    friends.emplace_back(nick);
+    Effects out;
+    for (Server& srv : servers_) {
+        friends_seen.push_back({std::string{nick}, srv.id, false, std::nullopt});
+        if (srv.online() && srv.isupport.raw.contains("MONITOR")) out.push_back(fx::Send{srv.id, "MONITOR + " + std::string{nick}});
+        else if (srv.online()) out.push_back(fx::Send{srv.id, "ISON " + std::string{nick}});
+    }
+    ++rev_;
+    return out;
+}
+
+Effects Client::remove_friend(std::string_view nick) {
+    if (std::erase(friends, std::string{nick}) == 0) return {};
+    std::erase_if(friends_seen, [&](const FriendSeen& f) { return f.nick == nick; });
+    Effects out;
+    for (const Server& srv : servers_)
+        if (srv.online() && srv.isupport.raw.contains("MONITOR")) out.push_back(fx::Send{srv.id, "MONITOR - " + std::string{nick}});
+    ++rev_;
+    return out;
+}
+
+/// Once registered: MONITOR the friends where the server can, else poll them
+/// with ISON from tick().
+void Client::watch_friends(Server& srv, Effects& out, Time now) {
+    for (const std::string& f : friends)
+        if (std::ranges::none_of(friends_seen, [&](const FriendSeen& x) { return x.nick == f && x.server == srv.id; }))
+            friends_seen.push_back({f, srv.id, false, std::nullopt});
+    if (friends.empty()) return;
+    std::string list;
+    for (const std::string& f : friends) list += (list.empty() ? "" : srv.isupport.raw.contains("MONITOR") ? "," : " ") + f;
+    if (srv.isupport.raw.contains("MONITOR")) out.push_back(fx::Send{srv.id, "MONITOR + " + list});
+    else {
+        out.push_back(fx::Send{srv.id, "ISON " + list});
+        srv.ison_sent = now;
+    }
+}
+
+void Client::friend_state(Server& srv, std::string_view nick, bool online, Time at) {
+    for (FriendSeen& f : friends_seen)
+        if (f.server == srv.id && srv.isupport.casemap.equal(f.nick, nick)) {
+            if (f.online != online)
+                print(server_tab(srv), online ? Ev::notify_online : Ev::notify_offline, {f.nick, srv.cfg.name}, at, Activity::message);
+            f.online = online;
+            if (online) f.seen = at;
+            ++rev_;
+        }
+}
+
+bool Client::ignoring(const Server& srv, const irc::Source& who, unsigned what) const {
+    if (who.nick.empty() || ignores.empty()) return false;
+    const std::string me = srv.isupport.casemap.lower(std::format("{}!{}@{}", who.nick, who.user, who.host));
+    bool drop = false;
+    for (const Ignore& i : ignores) {
+        if ((i.what & what) == 0 || !glob(srv.isupport.casemap.lower(full_mask(i.mask)), me)) continue;
+        if (i.what & Ignore::unignore) return false;   // an exception wins
+        drop = true;
+    }
+    return drop;
+}
+
+void Client::grab(std::string_view text) {
+    if (!grab_urls) return;
+    for (std::string& u : find_urls(text)) {
+        std::erase(urls, u);   // a repeated link moves to the end
+        urls.push_back(std::move(u));
+    }
+    if (urls.size() > max_urls) urls.erase(urls.begin(), urls.begin() + static_cast<std::ptrdiff_t>(urls.size() - max_urls));
+}
+
+void Client::log_mention(const Server& srv, std::string_view where, std::string_view who, std::string_view text, Time at) {
+    mention_log.push_back({at, srv.cfg.name, std::string{where}, std::string{who}, std::string{text}});
+    if (mention_log.size() > max_mentions) mention_log.erase(mention_log.begin());
+    ++rev_;
+}
+
 Effects Client::close(SessionId id, Time now) {
     Session* s = session_mut(id);
     if (s == nullptr) return {};
@@ -412,6 +573,13 @@ Effects Client::tick(Time now) {
             srv.ping_sent = now;
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
             out.push_back(fx::Send{srv.id, std::format("PING :LAG{}", ms)});
+        }
+        // friends, where the server can't MONITOR: ask once a minute
+        if (!friends.empty() && !srv.isupport.raw.contains("MONITOR") && (!srv.ison_sent || now - *srv.ison_sent > std::chrono::seconds{60})) {
+            std::string list;
+            for (const std::string& f : friends) list += (list.empty() ? "" : " ") + f;
+            srv.ison_sent = now;
+            out.push_back(fx::Send{srv.id, "ISON " + list});
         }
     }
     return out;
@@ -512,6 +680,7 @@ void Client::registered(In& in) {
     srv.name = in.m.source.nick;
     srv.ping_sent.reset();
     print_server(srv, in.m.trailing(), in.at);
+    watch_friends(srv, in.out, in.at);
     for (const std::string& cmd : srv.cfg.commands)
         for (auto e : input(srv.tab, cmd.starts_with('/') ? cmd : "/" + cmd, in.at)) in.out.push_back(std::move(e));
     // autojoin: channels with keys first, as JOIN wants them paired
@@ -560,6 +729,17 @@ void Client::on_privmsg(In& in) {
         target.remove_prefix(1);
     const bool to_channel = srv.isupport.is_channel(target);
 
+    if (!in.from_me()) {
+        const bool is_ctcp = text.starts_with('\x01') && !text.starts_with("\x01" "ACTION");
+        const unsigned what = is_ctcp ? Ignore::ctcp : to_channel ? Ignore::channel : Ignore::priv;
+        if (ignoring(srv, in.m.source, what)) {
+            ++(is_ctcp ? ignored.ctcp : to_channel ? ignored.channel : ignored.priv);
+            ++rev_;
+            return;
+        }
+        grab(text);
+    }
+
     if (const auto ctcp = irc::parse_ctcp(text)) {
         if (ctcp->command == "ACTION") {
             if (to_channel) {
@@ -570,6 +750,7 @@ void Client::on_privmsg(In& in) {
                       {in.from_me() || hl ? nick : shown_nick(nick), ctcp->args, mb && mb->top() ? std::string(1, mb->top()) : ""}, in.at,
                       hl ? Activity::highlight : Activity::message, hl);
                 if (hl) in.out.push_back(fx::Notify{std::format("{} on {}", nick, target), "* " + nick + " " + ctcp->args});
+                if (hl) log_mention(srv, target, nick, "* " + nick + " " + ctcp->args, in.at);
             } else {
                 Session& q = open(srv, Kind::query, in.from_me() ? target : std::string_view{nick});
                 print(q, in.from_me() ? Ev::your_action : Ev::private_action, {in.from_me() ? nick : shown_nick(nick), ctcp->args},
@@ -597,6 +778,7 @@ void Client::on_privmsg(In& in) {
               {me || hl ? nick : shown_nick(nick), std::string{text}, mode},
               in.at, hl ? Activity::highlight : Activity::message, hl);
         if (hl) in.out.push_back(fx::Notify{std::format("{} on {}", nick, target), std::string{text}});
+        if (hl) log_mention(srv, target, nick, text, in.at);
     } else if (in.from_me()) {
         Session& q = open(srv, Kind::query, target);   // a message we sent from elsewhere
         print(q, Ev::your_message, {nick, std::string{text}, ""}, in.at);
@@ -604,6 +786,7 @@ void Client::on_privmsg(In& in) {
         Session& q = open(srv, Kind::query, nick);
         print(q, Ev::private_message, {shown_nick(nick), std::string{text}}, in.at, Activity::highlight, true);
         in.out.push_back(fx::Notify{nick, std::string{text}});
+        log_mention(srv, nick, nick, text, in.at);
     }
 }
 
@@ -617,6 +800,12 @@ void Client::on_notice(In& in) {
         print(server_tab(srv), Ev::server_text, {std::string{text}}, in.at);
         return;
     }
+    if (ignoring(srv, in.m.source, irc::parse_ctcp(text) ? Ignore::ctcp : Ignore::notice)) {
+        ++(irc::parse_ctcp(text) ? ignored.ctcp : ignored.notice);
+        ++rev_;
+        return;
+    }
+    grab(text);
     if (const auto ctcp = irc::parse_ctcp(text)) {
         print(front(srv), Ev::generic, {"\x03" "26--\x0f", std::format("CTCP {} reply from {}: {}", ctcp->command, from, ctcp->args)}, in.at);
         return;
@@ -811,6 +1000,7 @@ void Client::on_chghost(In& in) {
 
 void Client::on_invite(In& in) {
     if (!in.is_me(in.m.param(0))) return;   // invite-notify about someone else
+    if (ignoring(in.srv, in.m.source, Ignore::invite)) { ++ignored.invite; ++rev_; return; }
     print(front(in.srv), Ev::invited, {std::string{in.m.param(1)}, in.m.source.nick, in.srv.name}, in.at, Activity::highlight, true);
 }
 
@@ -824,6 +1014,94 @@ void Client::on_numeric(In& in, int n) {
     const irc::Message& m = in.m;
     const auto rest = [&](std::size_t from) { return join_params(m, from); };
 
+    // the channel's lists: 367/368 bans, 348/349 exceptions, 346/347 invites, 728/729 quiets
+    const auto list_mode = [&]() -> char {
+        switch (n) {
+            case 367: case 368: return 'b';
+            case 348: case 349: return 'e';
+            case 346: case 347: return 'I';
+            case 728: case 729: return 'q';
+            default: return 0;
+        }
+    };
+    if (const char mode = list_mode()) {
+        const bool end = n == 368 || n == 349 || n == 347 || n == 729;
+        Session* s = find_mut(srv.id, m.param(1));
+        const bool quiet = s != nullptr && s->masks_quiet > 0;
+        if (s != nullptr && !end) {
+            if (s->masks_open.find(mode) == std::string::npos) {
+                std::erase_if(s->masks, [&](const MaskEntry& e) { return e.mode == mode; });
+                s->masks_open += mode;
+            }
+            // 728 carries the mode letter before the mask
+            const std::size_t at = n == 728 ? 3 : 2;
+            s->masks.push_back({mode, std::string{m.param(at)}, irc::Source::parse(m.param(at + 1)).nick, from_unix(m.param(at + 2))});
+            ++s->masks_rev;
+            ++rev_;
+        }
+        if (s != nullptr && end) {
+            std::erase(s->masks_open, mode);
+            if (s->masks_quiet > 0) --s->masks_quiet;
+            ++s->masks_rev;
+            ++rev_;
+        }
+        if (!quiet) {
+            if (!end && mode == 'b')
+                print(front(srv), Ev::ban_list, {std::string{m.param(1)}, std::string{m.param(2)}, irc::Source::parse(m.param(3)).nick,
+                                                 when(from_unix(m.param(4)))}, in.at);
+            else
+                print(front(srv), Ev::server_text, {rest(1)}, in.at);
+        }
+        return;
+    }
+    switch (n) {
+        case 321:   // LIST starts
+            srv.listing.clear();
+            srv.listing_open = true;
+            ++srv.listing_rev;
+            if (!srv.listing_quiet) print_server(srv, rest(1), in.at);
+            return;
+        case 322: {   // one channel
+            if (!srv.listing_open) { srv.listing.clear(); srv.listing_open = true; }
+            int users = 0;
+            const std::string_view u = m.param(2);
+            std::from_chars(u.data(), u.data() + u.size(), users);
+            std::string topic{m.params.size() > 3 ? m.trailing() : std::string_view{}};
+            // "[+nt] topic": the modes some servers put in front
+            if (topic.starts_with("[+") && topic.find("] ") != std::string::npos) topic.erase(0, topic.find("] ") + 2);
+            srv.listing.push_back({std::string{m.param(1)}, users, std::move(topic)});
+            ++srv.listing_rev;
+            if (srv.listing.size() % 64 == 0) ++rev_;
+            if (!srv.listing_quiet) print_server(srv, std::format("{} {} {}", m.param(1), m.param(2), srv.listing.back().topic), in.at);
+            return;
+        }
+        case 323:   // LIST ends
+            srv.listing_open = false;
+            ++srv.listing_rev;
+            ++rev_;
+            if (!srv.listing_quiet) print_server(srv, m.trailing(), in.at);
+            srv.listing_quiet = false;
+            return;
+        case 730: case 731:   // MONITOR: online / offline, comma separated
+            for (auto t : std::views::split(m.trailing(), ',')) {
+                const std::string_view who{t.begin(), t.end()};
+                if (!who.empty()) friend_state(srv, irc::Source::parse(who).nick, n == 730, in.at);
+            }
+            return;
+        case 732: case 733: return;   // the MONITOR list, and its end
+        case 734:                     // the list is full
+            print_server(srv, rest(1), in.at);
+            return;
+        case 303: {   // ISON: the friends online now
+            std::vector<std::string_view> on;
+            for (auto t : std::views::split(m.trailing(), ' '))
+                if (t.begin() != t.end()) on.emplace_back(t.begin(), t.end());
+            for (const std::string& f : friends)
+                friend_state(srv, f, std::ranges::any_of(on, [&](std::string_view x) { return srv.isupport.casemap.equal(x, f); }), in.at);
+            return;
+        }
+        default: break;
+    }
     switch (static_cast<Reply>(n)) {
         case Reply::welcome: registered(in); return;
         case Reply::isupport:
@@ -834,6 +1112,7 @@ void Client::on_numeric(In& in, int n) {
             print(server_tab(srv), Ev::motd, {std::string{m.trailing()}}, in.at);
             return;
         case Reply::topic:
+            grab(m.trailing());
             if (Session* s = find_mut(srv.id, m.param(1))) {
                 s->topic = m.trailing();
                 print(*s, Ev::topic, {s->name, s->topic}, in.at, Activity::none);
@@ -1146,11 +1425,11 @@ Effects Client::input(SessionId sid, std::string_view text, Time now) {
                     const std::string_view s{w.begin(), w.end()};
                     if (s == "-tls" || s == "-ssl") srv.cfg.tls = true;
                     else if (s == "-notls") srv.cfg.tls = false;
-                    else if (!s.empty() && s.front() >= '0' && s.front() <= '9') {
-                        srv.cfg.port = static_cast<std::uint16_t>(std::stoi(std::string{s.starts_with('+') ? s.substr(1) : s}));
-                    } else if (s.starts_with('+')) {
-                        srv.cfg.tls = true;
-                        srv.cfg.port = static_cast<std::uint16_t>(std::stoi(std::string{s.substr(1)}));
+                    else if (!s.empty() && (s.front() == '+' || (s.front() >= '0' && s.front() <= '9'))) {
+                        if (s.starts_with('+')) srv.cfg.tls = true;
+                        const std::string_view digits = s.starts_with('+') ? s.substr(1) : s;
+                        std::uint16_t port = 0;
+                        if (std::from_chars(digits.data(), digits.data() + digits.size(), port).ec == std::errc{} && port != 0) srv.cfg.port = port;
                     }
                 }
                 if (srv.cfg.name.empty()) srv.cfg.name = a1;
@@ -1166,10 +1445,55 @@ Effects Client::input(SessionId sid, std::string_view text, Time now) {
         case "echo"_cmd:
             print(*session_mut(sid), Ev::generic, {"", std::string{args}}, now, Activity::none);
             break;
+        case "ignore"_cmd: {
+            // /ignore [mask [CHAN PRIV NOTI CTCP DCC INVI ALL UNIGNORE]]
+            if (a1.empty()) {
+                if (ignores.empty()) note("the ignore list is empty");
+                for (const Ignore& i : ignores) note(std::format("ignoring {}", full_mask(i.mask)));
+                break;
+            }
+            unsigned what = 0;
+            for (auto w : std::views::split(rest1, ' ')) {
+                const std::string t = lower_ascii(std::string_view{w.begin(), w.end()});
+                what |= t == "chan" ? Ignore::channel : t == "priv" ? Ignore::priv : t == "noti" ? Ignore::notice
+                      : t == "ctcp" ? Ignore::ctcp : t == "dcc" ? Ignore::dcc : t == "invi" ? Ignore::invite
+                      : t == "all" ? Ignore::all : t == "unignore" ? Ignore::unignore : 0u;
+            }
+            if ((what & Ignore::all) == 0) what |= Ignore::all;
+            const std::string mask = full_mask(a1);
+            if (auto it = std::ranges::find(ignores, mask, &Ignore::mask); it != ignores.end()) it->what = what;
+            else ignores.push_back({mask, what});
+            ++rev_;
+            note(std::format("ignoring {}", mask));
+            break;
+        }
+        case "unignore"_cmd: {
+            if (a1.empty()) { note("usage: /unignore mask"); break; }
+            const std::string mask = full_mask(a1);
+            note(std::erase_if(ignores, [&](const Ignore& i) { return full_mask(i.mask) == mask; }) > 0
+                     ? std::format("no longer ignoring {}", mask) : std::format("{} isn't ignored", mask));
+            ++rev_;
+            break;
+        }
+        case "notify"_cmd: {
+            // /notify nick: add a friend, or remove one already there
+            if (a1.empty()) {
+                if (friends.empty()) note("the friends list is empty");
+                for (const std::string& f : friends) {
+                    const bool on = std::ranges::any_of(friends_seen, [&](const FriendSeen& x) { return x.nick == f && x.online; });
+                    note(std::format("{}: {}", f, on ? "online" : "offline"));
+                }
+                break;
+            }
+            const bool had = std::ranges::contains(friends, a1);
+            for (auto e : had ? remove_friend(a1) : add_friend(a1)) out.push_back(std::move(e));
+            note(std::format("{} {} the friends list", a1, had ? "removed from" : "added to"));
+            break;
+        }
         case "help"_cmd:
             note("commands: /join /part /msg /query /me /notice /nick /topic /mode /op /deop /voice /devoice "
                  "/kick /ban /invite /whois /away /back /names /list /ctcp /quote /server /reconnect /quit "
-                 "/close /clear /echo /help — anything else goes to the server as is");
+                 "/close /clear /echo /ignore /unignore /notify /help \u2014 anything else goes to the server as is");
             break;
         default:
             // unknown commands go to the server verbatim: /stats, /motd, /oper ...

@@ -99,12 +99,30 @@ std::string to_text(const Settings& s) {
         kv("name", f.name);
         kv("format", f.format);
     }
+    for (const Ignore& i : s.ignores) {
+        out += "\n[ignore]\n";
+        kv("mask", i.mask);
+        kv("what", std::to_string(i.what));
+    }
+    if (!s.friends.empty()) {
+        out += "\n[friends]\n";
+        for (const std::string& f : s.friends) kv("nick", f);
+    }
+    if (!s.prefs.empty()) {
+        out += "\n[prefs]\n";
+        for (const auto& [k, v] : s.prefs) kv(k, v);
+    }
+    for (const auto& [name, rows] : s.lists) {
+        out += "\n[list]\n";
+        kv("name", name);
+        for (const std::string& r : rows) kv("row", r);
+    }
     return out;
 }
 
 Settings from_text(std::string_view text) {
     Settings s;
-    enum class Sec { none, user, ui, network, event } sec = Sec::none;
+    enum class Sec { none, user, ui, network, event, ignore, friends, prefs, list } sec = Sec::none;
     std::string event_name;
     for (auto raw : std::views::split(text, '\n')) {
         const std::string_view line = trim(std::string_view{raw.begin(), raw.end()});
@@ -112,7 +130,10 @@ Settings from_text(std::string_view text) {
         if (line.front() == '[') {
             const std::string_view name = line.substr(1, line.find(']') - 1);
             sec = name == "user" ? Sec::user : name == "ui" ? Sec::ui : name == "network" ? Sec::network
-                : name == "event" ? Sec::event : Sec::none;
+                : name == "event" ? Sec::event : name == "ignore" ? Sec::ignore : name == "friends" ? Sec::friends
+                : name == "prefs" ? Sec::prefs : name == "list" ? Sec::list : Sec::none;
+            if (sec == Sec::ignore) s.ignores.emplace_back();
+            if (sec == Sec::list) s.lists.emplace_back();
             if (sec == Sec::network) {
                 NetworkConfig n;
                 n.nick.clear();   // unset until the file says otherwise
@@ -169,11 +190,26 @@ Settings from_text(std::string_view text) {
                 if (k == "name") event_name = v;
                 else if (k == "format" && !event_name.empty()) s.formats.push_back({event_name, std::string{v}, {}});
                 break;
+            case Sec::ignore:
+                if (k == "mask") s.ignores.back().mask = v;
+                else if (k == "what") as_number(v, s.ignores.back().what);
+                break;
+            case Sec::friends:
+                if (k == "nick" && !v.empty()) s.friends.emplace_back(v);
+                break;
+            case Sec::prefs:
+                s.prefs.emplace_back(std::string{k}, std::string{v});
+                break;
+            case Sec::list:
+                if (k == "name") s.lists.back().first = v;
+                else if (k == "row") s.lists.back().second.emplace_back(v);
+                break;
             case Sec::none: break;
         }
     }
     for (NetworkConfig& n : s.networks)
         if (n.nick.empty()) n.nick = NetworkConfig{}.nick;
+    std::erase_if(s.ignores, [](const Ignore& i) { return i.mask.empty(); });
     // the formats: the defaults, with the file's changes laid over them
     std::vector<EventFormat> formats = default_text_events();
     for (const EventFormat& f : s.formats)

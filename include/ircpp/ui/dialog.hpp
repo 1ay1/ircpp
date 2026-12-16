@@ -62,8 +62,8 @@ struct MessageOpts {
 
 /// A one-line prompt: a label and an entry side by side, then Cancel / OK.
 [[nodiscard]] inline Node get_str_dialog(const Ui& u, std::string_view id, std::string_view prompt,
-                                         std::string_view value) {
-    Node body = (h(label(u, prompt) | grow(), node(entry(u, id, value, {.focused = true}, 100)) | grow())
+                                         std::string_view value, EntryOpts o = {.focused = true}) {
+    Node body = (h(label(u, prompt) | grow(), node(entry(u, id, value, o, 100)) | grow())
                  | gap(6) | align(Align::center) | pad(6) | fill_width()).build();
     return dialog_shell(u, id, std::move(body), {{"_Cancel"}, {"_OK", true}});
 }

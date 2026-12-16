@@ -34,6 +34,18 @@ namespace ircpp::app::networks {
     s.pane_left = m.prefs.pane_left;
     s.pane_right = m.prefs.pane_right;
     s.formats = m.client.formats();
+    s.ignores = m.client.ignores;
+    s.friends = m.client.friends;
+    s.prefs = m.tools.prefs.values;
+    for (const auto& [name, rows] : m.tools.lists) {
+        std::vector<std::string> flat;
+        for (const auto& r : rows) {
+            std::string line;
+            for (std::size_t i = 0; i < r.size(); ++i) (line += i ? "\t" : "") += r[i];
+            flat.push_back(std::move(line));
+        }
+        s.lists.emplace_back(name, std::move(flat));
+    }
     return s;
 }
 
@@ -52,6 +64,24 @@ inline void apply_settings(Model& m, const core::Settings& s) {
     m.prefs.pane_left = s.pane_left;
     m.prefs.pane_right = s.pane_right;
     if (!s.formats.empty()) m.client.formats() = s.formats;
+    m.client.ignores = s.ignores;
+    for (const std::string& f : s.friends) (void)m.client.add_friend(f);
+    m.tools.prefs.values = s.prefs;
+    m.tools.lists.clear();
+    for (const auto& [name, flat] : s.lists) {
+        std::vector<std::vector<std::string>> rows;
+        for (const std::string& line : flat) {
+            std::vector<std::string> cells;
+            std::size_t at = 0;
+            for (std::size_t tab = line.find('\t'); ; tab = line.find('\t', at)) {
+                cells.push_back(line.substr(at, tab == std::string::npos ? std::string::npos : tab - at));
+                if (tab == std::string::npos) break;
+                at = tab + 1;
+            }
+            rows.push_back(std::move(cells));
+        }
+        m.tools.lists.emplace_back(name, std::move(rows));
+    }
 }
 
 /// Write the settings file, if this run has one. A failure is printed in
@@ -195,6 +225,25 @@ inline void commit_cell(Model& m) {
 
 // ── typing into whichever field has the caret ───────────────────────────
 
+/// The Preferences entry with the caret: its saved value, created from the
+/// default the first time it's edited.
+[[nodiscard]] inline std::string* pref_slot(Model& m) {
+    PrefsState& p = m.tools.prefs;
+    const std::vector<ui::Setting> rows = ui::pref_rows(p.page, p.values);
+    if (p.edit.row < 0 || p.edit.row >= static_cast<int>(rows.size())) return nullptr;
+    const ui::Setting& r = rows[static_cast<std::size_t>(p.edit.row)];
+    const std::string key = ui::pref_key(p.page, r.label);
+    for (auto& [k, v] : p.values) if (k == key) return &v;
+    p.values.emplace_back(key, r.value);
+    return &p.values.back().second;
+}
+[[nodiscard]] inline std::string pref_text(const Model& m) {
+    const PrefsState& p = m.tools.prefs;
+    const std::vector<ui::Setting> rows = ui::pref_rows(p.page, p.values);
+    if (p.edit.row < 0 || p.edit.row >= static_cast<int>(rows.size())) return {};
+    return rows[static_cast<std::size_t>(p.edit.row)].value;
+}
+
 /// The text a field edits (nullptr: nothing has the caret).
 [[nodiscard]] inline std::string* text_of(Model& m, Field f) {
     core::NetworkConfig* n = m.editing && *m.editing < m.networks.size() ? &m.networks[*m.editing] : nullptr;
@@ -225,6 +274,12 @@ inline void commit_cell(Model& m) {
             if (n == nullptr) return nullptr;
             return m.netedit.login.starts_with("Server") ? &n->password : &n->sasl_password;
         case Field::ne_cell: return &m.netedit.edit_text;
+        case Field::jump:    return &m.tools.jump.query;
+        case Field::prompt:  return &m.tools.prompt.value;
+        case Field::cl_find: return &m.tools.cl.find;
+        case Field::pref:    return pref_slot(m);
+        case Field::te_cell: return &m.tools.te.edit_text;
+        case Field::el_cell: return &m.tools.el.edit_text;
         case Field::none:    return nullptr;
     }
     return nullptr;
@@ -248,6 +303,12 @@ inline void commit_cell(Model& m) {
         case Field::ne_password:
             return n == nullptr ? "" : m.netedit.login.starts_with("Server") ? n->password : n->sasl_password;
         case Field::ne_cell: return m.netedit.edit_text;
+        case Field::jump:    return m.tools.jump.query;
+        case Field::prompt:  return m.tools.prompt.value;
+        case Field::cl_find: return m.tools.cl.find;
+        case Field::pref:    return pref_text(m);
+        case Field::te_cell: return m.tools.te.edit_text;
+        case Field::el_cell: return m.tools.el.edit_text;
         case Field::none:    return {};
     }
     return {};

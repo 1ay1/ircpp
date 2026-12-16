@@ -28,7 +28,7 @@ enum class Ev : std::uint8_t {
     disconnected, generic, invited, join, kick, motd, nick_in_use, notice, notice_send, part, part_reason,
     private_action, private_message, quit, raw_modes, server_error, server_text, topic, topic_change,
     topic_creation, user_away, whois, you_joined, you_kicked, you_parted, your_action, your_message,
-    your_nick_change, message_send,
+    your_nick_change, message_send, notify_online, notify_offline,
     count_
 };
 
@@ -93,6 +93,8 @@ inline constexpr std::array<EventDef, event_count> event_defs{{
     {"Your Message", "%C30$3%O%C20$1%O$t$2", {"Nick", "Text", "Mode char"}},
     {"Your Nick Changing", "%C30--%O$tyou are now %C20$2%O", {"Old nick", "New nick"}},
     {"Message Send", "%C30>%C18$1%C30<%O$t$2", {"To", "Text"}},
+    {"Notify Online", "%C23--%O$tyour friend %C18$1%O is online on %C29$2%O", {"Nick", "Network"}},
+    {"Notify Offline", "%C30--%O$tyour friend %C18$1%O went offline on %C29$2%O", {"Nick", "Network"}},
 }};
 }  // namespace detail
 

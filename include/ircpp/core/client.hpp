@@ -50,6 +50,30 @@ public:
     void focus(SessionId);
     [[nodiscard]] Effects close(SessionId, Time now);
     void clear(SessionId);
+    /// Everything in a session counts as read: the marker line moves to its end.
+    void mark_read(SessionId);
+
+    // ── the windows' requests ──────────────────────────────────────────
+    /// LIST, for the Channel List window (the reply isn't printed).
+    [[nodiscard]] Effects request_listing(ServerId);
+    /// MODE #chan +b (or e, I, q), for the Ban List window.
+    [[nodiscard]] Effects request_masks(SessionId, char mode);
+    /// Start or stop watching a friend on every server.
+    [[nodiscard]] Effects add_friend(std::string_view nick);
+    [[nodiscard]] Effects remove_friend(std::string_view nick);
+    /// Whether a message from `who` of this kind (Ignore::channel ...) is dropped.
+    [[nodiscard]] bool ignoring(const Server&, const irc::Source& who, unsigned what) const;
+
+    // ── what the windows show ──────────────────────────────────────────
+    std::vector<Ignore>      ignores;        ///< the Ignore list
+    IgnoreCounts             ignored{};      ///< what it has dropped
+    std::vector<std::string> friends;        ///< the Friends list (notify)
+    std::vector<FriendSeen>  friends_seen;   ///< where they are
+    std::vector<Mention>     mention_log;    ///< the Mentions window
+    std::vector<std::string> urls;           ///< the URL Grabber, oldest first
+    bool                     grab_urls = true;
+    std::size_t              max_urls = 500;
+    std::size_t              max_mentions = 500;
 
     // ── reading ────────────────────────────────────────────────────────
     [[nodiscard]] std::span<const Session> sessions() const noexcept { return sessions_; }
@@ -69,6 +93,7 @@ public:
     std::size_t scrollback = 2000;
     std::chrono::seconds lag_interval{30};
     bool color_nicks = true;   ///< messages show the sender in their nick colour
+    std::vector<Ev> muted;     ///< events not printed (Preferences: hide joins and parts ...)
 
 private:
     struct In;   // one incoming message, with where it came from
@@ -115,6 +140,10 @@ private:
     void on_error(In&);
     void on_numeric(In&, int n);
     void registered(In&);
+    void grab(std::string_view text);
+    void log_mention(const Server&, std::string_view where, std::string_view who, std::string_view text, Time at);
+    void friend_state(Server&, std::string_view nick, bool online, Time at);
+    void watch_friends(Server&, Effects& out, Time now);
 
     std::vector<Server>  servers_;
     std::vector<Session> sessions_;

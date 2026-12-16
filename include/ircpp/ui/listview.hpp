@@ -99,7 +99,12 @@ struct ListState {
         std::vector<Node> cells;
         for (std::size_t c = 0; c < cols.size(); ++c) {
             const std::string v = c < s.rows[r].size() ? s.rows[r][c] : std::string{};
-            if (cols[c].toggle) cells.push_back(cell(c, h(node(check_box(u, v == "1", false, true, false))).build()));
+            if (cols[c].toggle) {
+                Node tc = cell(c, h(node(check_box(u, v == "1", u.hov(std::string{id} + "-tog", r * 16 + c), true, false))).build());
+                tc.style().id = node_id(std::string{id} + "-tog", r * 16 + c);
+                tc.style().cursor = CursorShape::arrow;
+                cells.push_back(std::move(tc));
+            }
             else if (static_cast<int>(r) == s.edit_row && static_cast<int>(c) == s.edit_col) {
                 Node e = entry(u, std::string{id} + "-edit", s.edit_text,
                                {.focused = true, .caret = s.edit_caret, .sel_from = s.edit_anchor,
@@ -143,7 +148,7 @@ struct ListState {
             lines.push_back((z(std::move(area)) | grow(1, 1) | min_size(0, 0)).build());
             return frame(u, (v_list(std::move(lines)) | fill_both() | bg(k.base)).build());
         }
-        area.push_back(vscrollbar(u, *s.scroll, k.fg, k.bg));
+        area.push_back(vscrollbar(u, *s.scroll, k.fg, k.bg, std::string{id} + "-sb"));
     }
     lines.push_back((h_list(std::move(area)) | align(Align::stretch) | grow(1, 1) | min_size(0, 0)).build());
     return frame(u, (v_list(std::move(lines)) | fill_both() | bg(k.base)).build());

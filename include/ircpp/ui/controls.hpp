@@ -35,6 +35,13 @@ inline constexpr std::size_t part_dec  = 1u << 20;
 inline constexpr std::size_t part_inc  = part_dec + 1;
 inline constexpr std::size_t part_menu = part_dec + 2;
 
+/// A spin button's arrow: id_of(id + "+", i) (up) or id_of(id + "-", i) (down),
+/// so spins that share an id with an index keep their arrows apart.
+[[nodiscard]] inline std::uint64_t spin_arrow(std::string_view id, bool up, std::size_t i = no_index) {
+    const std::string k = std::string{id} + (up ? "+" : "-");
+    return i == no_index ? node_id(k) : node_id(k, i);
+}
+
 namespace detail {
 [[nodiscard]] inline std::uint64_t nid(std::string_view id, std::size_t i) {
     return i == no_index ? node_id(id) : node_id(id, i);
@@ -253,11 +260,12 @@ namespace detail {
         // GTK2: the entry, then the up and down arrows stacked in button bevels
         const float hh = u.L.skin->control_h;
         const auto part = [&](char dir, std::size_t which) {
-            const bool hov = sensitive && u.hovered(node_id(id, which)), down = sensitive && u.pressed(node_id(id, which));
+            const std::uint64_t pid = spin_arrow(id, which == part_inc, i);
+            const bool hov = sensitive && u.hovered(pid), down = sensitive && u.pressed(pid);
             Node a = (node(paint::arrow(u.L, dir, ink, 9)) | center | width(17) | grow(1, 1)).build();
             Node b = paint::button(u.L, std::move(a), paint::state_of(sensitive, hov, down));
             b.style().corners = Corners{0};
-            if (sensitive) b.style().id = node_id(id, which);
+            if (sensitive) { b.style().id = pid; b.style().cursor = CursorShape::arrow; }
             return b;
         };
         Node text_part = (h(text_owned(std::string{value}) | font(u.L.ui_size) | fg(ink)) | align(Align::center)
@@ -269,10 +277,11 @@ namespace detail {
         return n;
     }
     const auto part = [&](const char* g, std::size_t which) {
-        const bool hov = sensitive && u.hovered(node_id(id, which));
+        const std::uint64_t pid = spin_arrow(id, which == part_inc, i);
+        const bool hov = sensitive && u.hovered(pid);
         Node b = (h(text_owned(g) | glyph_size(10) | fg(ink)) | center | size(14, 22)
                   | bg(hov ? k.fg.fade(0.08f) : k.base)).build();
-        if (sensitive) b.style().id = node_id(id, which);
+        if (sensitive) { b.style().id = pid; b.style().cursor = CursorShape::arrow; }
         return b;
     };
     Node n = (h(h(text_owned(std::string{value}) | font(u.L.ui_size) | fg(ink)) | align(Align::center)

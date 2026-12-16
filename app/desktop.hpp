@@ -66,6 +66,15 @@ inline bool spawn(std::vector<std::string> argv) {
            url.starts_with("irc://") || url.starts_with("ircs://");
 }
 
+/// Show a folder in the file manager.
+inline bool open_folder(std::string path) {
+#if defined(__APPLE__)
+    return detail::spawn({"open", std::move(path)});
+#else
+    return detail::spawn({"xdg-open", std::move(path)});
+#endif
+}
+
 inline bool open_url(std::string url) {
     if (!openable(url)) return false;
     if (url.starts_with("www.")) url.insert(0, "https://");

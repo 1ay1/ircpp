@@ -40,7 +40,7 @@ Settings, networks and edited text event formats are saved in
 - channels, queries, the server tab; joins, parts, quits, kicks, nick changes,
   topics, modes (prefixes kept ranked), away status, WHO, WHOIS, CTCP ACTION,
   VERSION, PING, TIME, CLIENTINFO; highlights on your nick as a word
-- 30 `/commands` (`/help` lists them; anything else goes to the server as typed),
+- 33 `/commands` (`/help` lists them; anything else goes to the server as typed),
   a `/` popup that lists them with their usage while you type
 - unread counts and activity colours in the tree, the marker line where you left
   off, day separators, line selection and copy
@@ -54,10 +54,32 @@ Settings, networks and edited text event formats are saved in
 - the Network List and Edit Network: your nicks, the networks (add, rename,
   remove, sort, favourites, filter), each network's server, TLS, autojoin
   channels with keys, connect commands, identity and password, auto-connect
+- every menu does something. The windows they open are live:
+  - **Channel List** (LIST, filtered by name, topic and user count, sortable,
+    double-click joins, Save List)
+  - **Ban List** (bans, exceptions, invites, quiets; Remove, Crop, Clear and Refresh
+    send the MODE lines, batched to the server's MODES)
+  - **Ignore list** and `/ignore` `/unignore` (masks, per kind toggles, counts of
+    what was dropped)
+  - **Friends List** and `/notify` (MONITOR where the server has it, ISON otherwise)
+  - **Mentions**, the **URL Grabber** (double-click opens, Copy, Save As), the
+    **Raw Log** (every line in and out, per network, Save As)
+  - **Jump To** (Ctrl+J, fuzzy), **Search Text** (Ctrl+F, Ctrl+G / Ctrl+Shift+G),
+    the **Character Chart** (a click types it), Reset/Move to Marker Line, Save Text
+  - **Preferences**: toggles, choices, numbers and text, applied as you change
+    them and saved. Colours, timestamps, the user list, the tree, hiding joins
+    and parts, extra highlight words, scrollback, the URL grabber, notifications
+  - **Text Events** (double-click a format to edit it, Test All previews every one)
+  - the Settings lists: **User Commands** (`/j #chan`, with `%2`, `&2`, `%c`, `%n` ...),
+    **Auto Replace**, **User List Buttons**, the **Usermenu**, CTCP replies, URL
+    handlers, dialog buttons; Add, Delete, edit in place, Save
+  - Fullscreen (F11), About
 
-The gallery (`build/ircpp-gallery`) draws every window the kit has, including
-the ones the client doesn't wire up yet (Preferences, Channel List, DCC,
-the bouncer wizard ...).
+Not done yet: DCC (the file transfer and direct chat windows open empty),
+plugins, sounds, more than one server per network, logging to disk.
+
+The gallery (`build/ircpp-gallery`) draws every window the kit has with sample
+data, including the bouncer wizard.
 
 ## Code
 

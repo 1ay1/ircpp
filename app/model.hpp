@@ -6,6 +6,7 @@
 // program's update() is the only place a Model changes.
 
 #include "networks.hpp"
+#include "tool_state.hpp"
 #include "view_sync.hpp"
 
 #include <ircpp/core/client.hpp>
@@ -35,6 +36,12 @@ enum class Field : std::uint8_t {
     rename,                                    ///< a network's name, edited in the list
     ne_nick, ne_nick2, ne_real, ne_user, ne_password,   ///< Edit Network's entries
     ne_cell,                                   ///< a cell of Edit Network's list
+    jump,                                      ///< Jump To's search
+    prompt,                                    ///< the one-line prompt
+    cl_find,                                   ///< the Channel List's Find
+    pref,                                      ///< a Preferences entry (ToolsState::prefs.edit.row)
+    te_cell,                                   ///< a text event's format, edited in place
+    el_cell,                                   ///< a cell of a Settings list, edited in place
 };
 
 namespace msg {
@@ -79,10 +86,10 @@ struct EditClose  {};
 // the pointer, the way a toolkit tracks it
 struct Hover      { nav::Area area; int i; };       ///< entered a menu bar title or a menu row
 struct Unhover    { nav::Area area; int i; };       ///< left it
-enum class Bar : std::uint8_t { chat, users, tree };
+enum class Bar : std::uint8_t { chat, users, tree, list };
 struct ScrollTree { float dy; };
-struct BarPress   { Bar bar; ScrollPart part; float y; };
-struct BarDrag    { Bar bar; ScrollPart part; float travel; };
+struct BarPress   { Bar bar; ScrollPart part; float y; std::uint64_t list = 0; };   ///< list: a tool list's id (Bar::list)
+struct BarDrag    { Bar bar; ScrollPart part; float travel; std::uint64_t list = 0; };
 struct InputPress { float x; int count; bool extend; };
 struct InputDrag  { float x; };
 struct Blink      {};                               ///< the caret's blink
@@ -90,9 +97,14 @@ struct LinkHover  { int line; };                    ///< -1: off every link
 struct OpenLink   { int k; };                       ///< ChatState::urls[k]
 struct LinkMenu   { int k; Vec2 at; };
 struct InputMenu  { Vec2 at; };
-struct FieldPress { Field field; float x; int count; bool extend; };   ///< a press in a dialog entry
+struct FieldPress { Field field; float x; int count; bool extend; int row = -1; };   ///< a press in a dialog entry (row: a Preferences row)
 struct FieldDrag  { float x; };
 struct WindowFocus{ bool focused; };
+// the windows the menus open
+struct OpenTool   { Tool tool; };
+struct CloseTool  { Tool tool; };
+/// A click in a tool window: which control (`part`), which of them (`i`).
+struct ToolHit    { Tool tool; int part; int i; int count; };
 }  // namespace msg
 
 using Msg = std::variant<msg::Net, msg::Second, msg::FocusRow, msg::FoldRow, msg::MenuBar, msg::MenuRow, msg::PopupRow,
@@ -103,7 +115,7 @@ using Msg = std::variant<msg::Net, msg::Second, msg::FocusRow, msg::FoldRow, msg
                          msg::EditTab, msg::EditRow, msg::EditButton, msg::EditCheck, msg::EditClose, msg::Hover,
                          msg::Unhover, msg::BarPress, msg::BarDrag, msg::InputPress, msg::InputDrag, msg::Blink,
                          msg::LinkHover, msg::OpenLink, msg::LinkMenu, msg::InputMenu, msg::WindowFocus, msg::ScrollTree,
-                         msg::FieldPress, msg::FieldDrag>;
+                         msg::FieldPress, msg::FieldDrag, msg::OpenTool, msg::CloseTool, msg::ToolHit>;
 
 // ── the model ───────────────────────────────────────────────────────────
 
@@ -147,6 +159,7 @@ struct Model {
     int             blink_ticks = 0;     ///< blinks left before it rests
     bool            window_focused = true;
     bool            notifications = true;   ///< desktop notifications for highlights and private messages
+    bool            notify_when_focused = false;   ///< ... even while the window has focus
     int             shown_current = -1;     ///< the tree row last scrolled into view
 
     // what's saved: who you are, the networks
@@ -164,6 +177,9 @@ struct Model {
     Field                      field = Field::none;
     int                        field_caret = -1;    ///< the focused field's caret (bytes; -1: the end)
     int                        field_anchor = -1;   ///< its selection's other end (-1: none)
+
+    // the other windows
+    ToolsState                 tools;
 };
 
 }  // namespace ircpp::app

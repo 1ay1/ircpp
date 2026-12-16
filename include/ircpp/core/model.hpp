@@ -46,6 +46,46 @@ struct Member {
     [[nodiscard]] char top() const noexcept { return prefixes.empty() ? '\0' : prefixes.front(); }
 };
 
+/// One entry of a channel's ban, exception, invite or quiet list.
+struct MaskEntry {
+    char        mode = 'b';      ///< b, e, I or q
+    std::string mask, by;
+    Time        at{};
+};
+
+/// One row of a LIST reply: the Channel List window's rows.
+struct Listing {
+    std::string name;
+    int         users = 0;
+    std::string topic;
+};
+
+/// Who to ignore, and which of their messages.
+struct Ignore {
+    enum : unsigned { channel = 1, priv = 2, notice = 4, ctcp = 8, dcc = 16, invite = 32, unignore = 64 };
+    static constexpr unsigned all = channel | priv | notice | ctcp | dcc | invite;
+    std::string mask;            ///< nick!user@host; * and ? match anything
+    unsigned    what = all;
+    friend bool operator==(const Ignore&, const Ignore&) = default;
+};
+
+/// How many messages each kind of ignore has swallowed.
+struct IgnoreCounts { int channel = 0, priv = 0, notice = 0, ctcp = 0, invite = 0; };
+
+/// A message that mentioned you (the Mentions window).
+struct Mention {
+    Time        at{};
+    std::string network, where, who, text;
+};
+
+/// A friend as one server sees them (MONITOR, or ISON where it's missing).
+struct FriendSeen {
+    std::string         nick;
+    ServerId            server{};
+    bool                online = false;
+    std::optional<Time> seen;   ///< last seen online
+};
+
 struct Session {
     SessionId   id{};
     ServerId    server{};
@@ -59,6 +99,10 @@ struct Session {
     std::vector<Member> members; ///< sorted: rank, then name
     bool        joined = false;
     bool        names_open = false;   ///< a NAMES reply is coming in
+    std::vector<MaskEntry> masks;     ///< the lists the Ban List window shows
+    std::string masks_open;           ///< modes whose list is coming in
+    int         masks_quiet = 0;      ///< lists asked for by a window: not printed
+    std::uint64_t masks_rev = 0;
 
     std::vector<Line> lines;
     std::size_t first_line = 0;  ///< the number of the first kept line (older ones were trimmed)
@@ -112,6 +156,11 @@ struct Server {
     int           generation = 0;    ///< bumped on every connect: names the link
     std::vector<std::string> who_pending;   ///< channels whose WHO reply is silent
     std::vector<std::string> offered_caps;  ///< CAP LS, while it spans several lines
+    std::vector<Listing> listing;     ///< the last LIST reply
+    bool          listing_open = false;   ///< a LIST reply is coming in
+    bool          listing_quiet = false;  ///< asked for by the Channel List: not printed
+    std::uint64_t listing_rev = 0;
+    std::optional<Time> ison_sent;    ///< friends polled by ISON (no MONITOR)
 
     [[nodiscard]] bool has_cap(std::string_view c) const {
         return std::ranges::find(caps, c) != caps.end();

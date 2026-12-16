@@ -44,6 +44,12 @@ struct Settings {
     bool  userlist = true, topicbar = true, menubar = true;
     float pane_left = 150, pane_right = 140;
     std::vector<EventFormat> formats;   ///< only the changed ones are saved
+    std::vector<Ignore> ignores;
+    std::vector<std::string> friends;
+    /// the Preferences window's values, "Page/Label" = value (only what was changed)
+    std::vector<std::pair<std::string, std::string>> prefs;
+    /// the Settings menu's lists (Auto Replace, User Commands ...): name -> rows, cells tab separated
+    std::vector<std::pair<std::string, std::vector<std::string>>> lists;
     friend bool operator==(const Settings&, const Settings&) = default;
 };
 

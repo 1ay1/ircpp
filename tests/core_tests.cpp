@@ -268,6 +268,79 @@ void test_settings() {
 
 }  // namespace
 
+namespace {
+
+void test_windows_data() {
+    section("what the windows show");
+    Harness h;
+    h.welcome();
+    h.line(":me!~me@host JOIN #ircpp");
+    const core::SessionId cid = h.chan("#ircpp")->id;
+
+    // the Channel List
+    h.take(h.c.request_listing(h.id));
+    check(h.sent_line("LIST"), "the Channel List asks with LIST");
+    const std::size_t lines_before = h.c.server(h.id)->tab == core::SessionId{} ? 0 : h.c.session(h.c.server(h.id)->tab)->lines.size();
+    h.line(":irc.test 321 me Channel :Users  Name");
+    h.line(":irc.test 322 me #ircpp 42 :[+nt] the ircpp channel");
+    h.line(":irc.test 322 me #other 7 :elsewhere");
+    h.line(":irc.test 323 me :End of /LIST");
+    const core::Server* srv = h.c.server(h.id);
+    check(srv->listing.size() == 2 && srv->listing[0].users == 42 && srv->listing[0].topic == "the ircpp channel",
+          "LIST replies fill the listing, modes stripped from the topic");
+    check(!srv->listing_open, "323 ends it");
+    check(h.c.session(srv->tab)->lines.size() == lines_before, "a listing the window asked for isn't printed");
+
+    // the Ban List
+    h.take(h.c.request_masks(cid, 'b'));
+    check(h.sent_line("MODE #ircpp +b"), "the Ban List asks with MODE +b");
+    h.line(":irc.test 367 me #ircpp *!*@bad.host op!~o@h 1760000000");
+    h.line(":irc.test 368 me #ircpp :End of Channel Ban List");
+    const core::Session* ch = h.chan("#ircpp");
+    check(ch->masks.size() == 1 && ch->masks[0].mask == "*!*@bad.host" && ch->masks[0].by == "op", "367 fills the ban list");
+    h.take(h.c.request_masks(cid, 'b'));
+    h.line(":irc.test 368 me #ircpp :End of Channel Ban List");
+    check(h.chan("#ircpp")->masks.empty(), "an empty reply empties it");
+
+    // ignores
+    h.type(cid, "/ignore troll");
+    check(h.c.ignores.size() == 1 && h.c.ignores[0].mask == "troll!*@*", "/ignore takes a nick as a mask");
+    const auto n = h.chan("#ircpp")->lines.size();
+    h.line(":troll!~t@x PRIVMSG #ircpp :spam");
+    check(h.chan("#ircpp")->lines.size() == n && h.c.ignored.channel == 1, "an ignored nick's messages are dropped and counted");
+    h.type(cid, "/unignore troll");
+    h.line(":troll!~t@x PRIVMSG #ircpp :hello again");
+    check(h.chan("#ircpp")->lines.size() > n, "/unignore lets them through");
+
+    // URLs and mentions
+    h.line(":alice!~a@h PRIVMSG #ircpp :see https://example.org/page, and (www.example.com)");
+    check(h.c.urls.size() == 2 && h.c.urls[0] == "https://example.org/page" && h.c.urls[1] == "www.example.com",
+          "the URL grabber takes links, without trailing punctuation");
+    h.line(":alice!~a@h PRIVMSG #ircpp :me: are you there?");
+    check(!h.c.mention_log.empty() && h.c.mention_log.back().who == "alice" && h.c.mention_log.back().where == "#ircpp",
+          "a highlight goes to the Mentions window");
+
+    // friends
+    h.take(h.c.add_friend("bob"));
+    check(h.sent_line("ISON bob"), "a friend is polled with ISON where MONITOR is missing");
+    h.line(":irc.test 303 me :bob");
+    const auto seen = std::ranges::find(h.c.friends_seen, std::string{"bob"}, &core::FriendSeen::nick);
+    check(seen != h.c.friends_seen.end() && seen->online, "ISON says who is online");
+    h.line(":irc.test 303 me :");
+    check(!seen->online, "and who went away");
+
+    // settings keep them
+    core::Settings s;
+    s.ignores = {{"*!*@bad", core::Ignore::all}};
+    s.friends = {"bob", "carol"};
+    s.prefs = {{"General/Hide join and part messages", "1"}};
+    s.lists = {{"replace", {"teh\tthe"}}};
+    s.formats = core::default_text_events();
+    check(core::from_text(core::to_text(s)) == s, "ignores, friends, prefs and lists round-trip");
+}
+
+}  // namespace
+
 int main() {
     test_messages();
     test_protocol_bits();
@@ -275,6 +348,7 @@ int main() {
     test_channels();
     test_messages_and_input();
     test_settings();
+    test_windows_data();
     std::printf("%d checks, %d failed\n%s\n", g_checks, g_failures, g_failures == 0 ? "PASS" : "FAIL");
     return g_failures == 0 ? 0 : 1;
 }

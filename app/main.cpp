@@ -16,6 +16,7 @@
 #include "desktop.hpp"
 #include "model.hpp"
 #include "network_windows.hpp"
+#include "tools.hpp"
 #include "view_sync.hpp"
 
 #include <ircpp/core/client.hpp>
@@ -70,7 +71,7 @@ Startup g_startup;
 struct ClientApp {
     using Model = app::Model;
     using Msg   = app::Msg;
-    using Cmd   = mayag::Cmd<Msg, set_title, write_clipboard, read_clipboard>;
+    using Cmd   = mayag::Cmd<Msg, set_title, write_clipboard, read_clipboard, set_fullscreen>;
     using Sub   = mayag::Sub<Msg>;
 
     static Cmd init(Model& m) {
@@ -81,6 +82,7 @@ struct ClientApp {
             if (auto s = core::load_settings(*m.settings_file)) networks::apply_settings(m, *s);
             else std::fprintf(stderr, "ircpp: %s\n", s.error().c_str());
         }
+        tools::apply_prefs(m);
         m.dark = m.dark || g_startup.dark;
         if (!g_startup.theme.empty()) m.theme = g_startup.theme;
         m.netlist_open = !m.skip_network_list;
@@ -128,6 +130,7 @@ struct ClientApp {
         if (m.editing)
             out.push_back({.id = network_edit_window, .title = std::format("Edit {} - ircpp", m.netedit.name),
                            .size = window_size("network-edit"), .min_size = window_min_size("network-edit")});
+        for (WindowSpec& s : tools::specs(m)) out.push_back(std::move(s));
         return out;
     }
     static Node window_view(const Model& m, std::uint64_t id) {
@@ -136,6 +139,7 @@ struct ClientApp {
         if (std::getenv("IRCPP_TRACE") != nullptr)
             std::fprintf(stderr, "view %llu at %.0fx%.0f\n", static_cast<unsigned long long>(id), u.c.size.x, u.c.size.y);
         if (id == network_edit_window) return network_edit(u, m.netedit);
+        if (const auto t = tool_of(id)) return tools::view(u, m, *t);
         return network_list(u, m.netlist);
     }
 
@@ -160,8 +164,10 @@ struct ClientApp {
         if (const auto part = scroll_part(p.node, "chat-sb")) return msg::BarPress{msg::Bar::chat, *part, p.local.y};
         if (const auto part = scroll_part(p.node, "ulist-sb")) return msg::BarPress{msg::Bar::users, *part, p.local.y};
         if (const auto part = scroll_part(p.node, "tree-row-sb")) return msg::BarPress{msg::Bar::tree, *part, p.local.y};
+        if (const auto b = tools::bar_at(m, p.node)) return msg::BarPress{msg::Bar::list, b->first, p.local.y, b->second};
         if (p.node == node_id("input")) return msg::InputPress{p.local.x, p.count, p.mods.shift};
         if (const auto f = dialog_field(m, p.node)) return msg::FieldPress{*f, p.local.x, p.count, p.mods.shift};
+        if (const auto f = tools::field_at(m, p.node)) return msg::FieldPress{f->first, p.local.x, p.count, p.mods.shift, f->second};
         if (const int i = which(p.node, "pane", 2); i >= 0) return msg::PaneGrab{i};
         if (p.node == node_id("chat"))
             return msg::ChatPress{p.local.x, p.local.y + std::clamp(m.win.sess.chat.scroll.offset.y, 0.0f, m.win.sess.chat.scroll.max_offset.y), p.count};
@@ -171,8 +177,10 @@ struct ClientApp {
         if (const auto part = scroll_part(d.node, "chat-sb")) return msg::BarDrag{msg::Bar::chat, *part, d.travel.y()};
         if (const auto part = scroll_part(d.node, "ulist-sb")) return msg::BarDrag{msg::Bar::users, *part, d.travel.y()};
         if (const auto part = scroll_part(d.node, "tree-row-sb")) return msg::BarDrag{msg::Bar::tree, *part, d.travel.y()};
+        if (const auto b = tools::bar_at(m, d.node)) return msg::BarDrag{msg::Bar::list, b->first, d.travel.y(), b->second};
         if (d.node == node_id("input")) return msg::InputDrag{d.local.x};
         if (const auto f = dialog_field(m, d.node); f && *f == m.field) return msg::FieldDrag{d.local.x};
+        if (const auto f = tools::field_at(m, d.node); f && f->first == m.field) return msg::FieldDrag{d.local.x};
         if (const int i = which(d.node, "pane", 2); i >= 0) return msg::PaneDrag{i, d.travel.x()};
         if (d.node == node_id("chat"))
             return msg::ChatDrag{d.local.x, d.local.y + std::clamp(m.win.sess.chat.scroll.offset.y, 0.0f, m.win.sess.chat.scroll.max_offset.y)};
@@ -206,8 +214,10 @@ struct ClientApp {
     }
     static std::optional<Msg> on(const Model&, const CloseRequest&) { return msg::Quit{}; }
     static std::optional<Msg> on(const Model&, const WindowEvent& e) {
-        if (std::holds_alternative<CloseRequest>(e.event))
+        if (std::holds_alternative<CloseRequest>(e.event)) {
+            if (const auto t = tool_of(e.window)) return msg::CloseTool{*t};
             return e.window == network_edit_window ? Msg{msg::EditClose{}} : Msg{msg::NetClose{}};
+        }
         if (const auto* k = std::get_if<KeyEvent>(&e.event)) return msg::WinKey{e.window, k->key, k->mods};
         if (const auto* t = std::get_if<TextEvent>(&e.event)) {
             if (t->text.empty() || t->mods.ctrl || t->mods.super) return std::nullopt;
@@ -271,7 +281,12 @@ private:
     static Cmd apply(Model& m, core::Effects fx) {
         for (core::Effect& e : fx) {
             std::visit(overloaded{
-                [&](core::fx::Send& s) { if (Conn* c = conn(m, s.server)) c->link->send(std::move(s.line)); },
+                [&](core::fx::Send& s) {
+                    if (Conn* c = conn(m, s.server)) {
+                        tools::record_raw(m, s.server, true, s.line);
+                        c->link->send(std::move(s.line));
+                    }
+                },
                 [&](core::fx::Connect& c) {
                     if (Conn* old = conn(m, c.server)) old->link->close();
                     std::erase_if(m.conns, [&](const Conn& x) { return x.server == c.server; });
@@ -285,7 +300,7 @@ private:
                 [&](core::fx::Focus& f) { focus(m, f.session); },
                 [&](core::fx::Notify& n) {
                     // only while you're looking elsewhere: the line is already in front of you otherwise
-                    if (!m.window_focused && m.notifications) (void)desktop::notify(n.title, n.body);
+                    if ((!m.window_focused || m.notify_when_focused) && m.notifications) (void)desktop::notify(n.title, n.body);
                 },
                 [&](core::fx::Beep&) {},
             }, e);
@@ -302,6 +317,7 @@ private:
         }
         if (m.netlist_open) networks::refresh_list(m);
         if (m.editing) networks::refresh_editor(m);
+        tools::refresh(m);
         m.win.sess.throttle = 0;
         m.win.menu.theme = m.theme;
         m.win.menu.dark = m.dark;
@@ -329,7 +345,10 @@ private:
         if (c == nullptr || c->generation != n.generation) return {};   // a link we already dropped
         return std::visit(overloaded{
             [&](net::ev::Opened&) { return apply(m, m.client.on_open(n.server, now())); },
-            [&](net::ev::Line& l) { return apply(m, m.client.on_line(n.server, l.text, now())); },
+            [&](net::ev::Line& l) {
+                tools::record_raw(m, n.server, false, l.text);
+                return apply(m, m.client.on_line(n.server, l.text, now()));
+            },
             [&](net::ev::Closed& cl) {
                 auto fx = m.client.on_close(n.server, cl.reason, now());
                 std::erase_if(m.conns, [&](const Conn& x) { return x.server == n.server; });
@@ -425,12 +444,20 @@ private:
         else if (y + h > s.offset.y + s.viewport.y) s.offset.y = y + h - s.viewport.y;
     }
     static Cmd handle(Model& m, msg::BarPress b) {
+        if (b.bar == msg::Bar::list) {
+            if (ScrollState* s = tools::scroll_of(m, b.list)) scrollbar_press(look_of(m), *s, b.part, b.y, 3 * list_row(m));
+            return {};
+        }
         ScrollState& s = bar_state(m, b.bar);
         scrollbar_press(look_of(m), s, b.part, b.y, bar_line(m, b.bar));
         if (b.bar == msg::Bar::chat && s.at_bottom()) m.win.sess.chat.new_lines = 0;
         return {};
     }
     static Cmd handle(Model& m, msg::BarDrag b) {
+        if (b.bar == msg::Bar::list) {
+            if (ScrollState* s = tools::scroll_of(m, b.list)) scrollbar_drag(look_of(m), *s, b.part, b.travel);
+            return {};
+        }
         ScrollState& s = bar_state(m, b.bar);
         scrollbar_drag(look_of(m), s, b.part, b.travel);
         if (b.bar == msg::Bar::chat && s.at_bottom()) m.win.sess.chat.new_lines = 0;
@@ -557,18 +584,32 @@ private:
         MenuState& ms = m.win.menu;
         const core::SessionId here = m.client.focused();
         const core::Session* s = m.client.session(here);
-        if (l == "Network List") open_netlist(m);
+        const auto tool = [&](Tool t) { return handle(m, msg::OpenTool{t}); };
+        const auto list = [&](std::string_view which) {
+            commit_tool_cell(m);
+            m.tools.el_which = std::string{which};
+            return tool(Tool::edit_list);
+        };
+        // the Usermenu's own entries run their commands
+        if (!ms.user_items.empty() && std::ranges::contains(ms.user_items, l))
+            for (const auto& r : tools::list_rows(m, "usermenu"))
+                if (r.size() >= 2 && r[0] == l && !r[1].empty()) {
+                    const std::string c = tools::expand_codes(r[1], tools::codes_here(m));
+                    return apply(m, m.client.input(here, c.starts_with('/') ? c : "/" + c, now()));
+                }
+        if (l == "Network List" || l == "Server Tab" || l == "Server Window") open_netlist(m);
         else if (l == "Quit") return quit(m);
         else if (l == "Close") return apply(m, m.client.close(here, now()));
         else if (l == "Disconnect" && s) return apply(m, m.client.disconnect(s->server, {}, now()));
         else if (l == "Reconnect" && s) return apply(m, m.client.connect(s->server, now()));
-        else if (l.starts_with("Join a Channel")) { edit::clear(m.win.sess.input); edit::insert(m.win.sess.input, "/join #"); }
+        else if (l.starts_with("Join a Channel") || l.starts_with("Join Channel") || l == "Channel Tab" || l == "Channel Window")
+            tools::ask(m, Ask::join, "Join a Channel - ircpp", "Channel to join:", "#");
         else if (l == "Marked Away" && s) return apply(m, m.client.input(here, ms.away ? "/back" : "/away", now()));
         else if (l == "Clear Text") m.client.clear(here);
         else if (l == "Menu Bar") ms.menubar = !ms.menubar;
         else if (l == "Topic Bar") ms.topicbar = !ms.topicbar;
         else if (l == "User List") ms.userlist = !ms.userlist;
-        else if (l == "User List Buttons") ms.ulist_buttons = !ms.ulist_buttons;
+        else if (l == "User List Buttons" && e.kind == MenuEntry::check) ms.ulist_buttons = !ms.ulist_buttons;
         else if (l == "Mode Buttons") ms.mode_buttons = !ms.mode_buttons;
         else if (l == "Dark") { m.dark = !m.dark; networks::save(m); }
         else if (const auto sk = std::ranges::find(skins(), std::string_view{l}, &Skin::name); sk != skins().end()) {
@@ -582,7 +623,128 @@ private:
         else if (l == "Text") ms.meters = 2;
         else if (l == "Both") ms.meters = 3;
         else if (l == "Copy Selection") return copy(m);
+        else if (l == "Fullscreen") { ms.fullscreen = !ms.fullscreen; return Cmd{SetFullscreen{ms.fullscreen}}; }
+        // the Server menu
+        else if (l == "Channel List") return tool(Tool::channel_list);
+        else if (l.starts_with("Bouncer"))
+            tools::message(m, "Bouncer - ircpp", "ircpp talks to a bouncer like to any server: add it in the Network List, "
+                                                 "with its password under Login method.");
+        // the Usermenu's defaults
+        else if (l == "Leave Channel" && s && s->kind == core::Kind::channel) return apply(m, m.client.input(here, "/part", now()));
+        else if (l == "Server Links") return apply(m, m.client.input(here, "/quote LINKS", now()));
+        else if (l == "Ping Server" && s) return apply(m, m.client.input(here, "/quote PING :ircpp", now()));
+        else if (l == "Hide Version") ms.hide_version = !ms.hide_version;
+        else if (l.starts_with("Edit This Menu")) return list("usermenu");
+        // the Settings menu
+        else if (l == "Preferences") return tool(Tool::preferences);
+        else if (l == "Auto Replace") return list("replace");
+        else if (l == "CTCP Replies") return list("ctcpreply");
+        else if (l == "Dialog Buttons") return list("dlgbuttons");
+        else if (l == "Keyboard Shortcuts") return tool(Tool::keys);
+        else if (l == "Text Events") return tool(Tool::text_events);
+        else if (l == "URL Handlers") return list("urlhandlers");
+        else if (l == "User Commands") return list("commands");
+        else if (l == "User List Buttons" && e.kind == MenuEntry::item) return list("buttons");
+        else if (l == "User List Popup") return list("popup");
+        // the Window menu
+        else if (l == "Ban List") return tool(Tool::ban_list);
+        else if (l == "Character Chart") return tool(Tool::char_chart);
+        else if (l == "Direct Chat") return tool(Tool::dcc_chat);
+        else if (l == "File Transfers") return tool(Tool::transfers);
+        else if (l == "Friends List") return tool(Tool::friends);
+        else if (l == "Ignore List") return tool(Tool::ignore_list);
+        else if (l == "Mentions") return tool(Tool::mentions);
+        else if (l == "Plugins and Scripts" || l.starts_with("Load Plugin")) return tool(Tool::plugins);
+        else if (l == "Raw Log") return tool(Tool::raw_log);
+        else if (l == "URL Grabber") return tool(Tool::url_grabber);
+        else if (l == "Reset Marker Line") m.client.mark_read(here);
+        else if (l == "Move to Marker Line") move_to_marker(m);
+        else if (l.starts_with("Save Text")) {
+            const std::string name = s ? s->name : "ircpp";
+            tools::ask(m, Ask::save_text, "Save Text - ircpp", "Save to:", std::format("~/{}.txt", name.empty() ? "ircpp" : name));
+        }
+        else if (l.starts_with("Search Text")) tools::ask(m, Ask::search, "Search Text - ircpp", "Find:", m.tools.search);
+        else if (l == "Search Next") search(m, -1);
+        else if (l == "Search Previous") search(m, 1);
+        else if (l.starts_with("Jump To")) return tool(Tool::jump_to);
+        // Help
+        else if (l == "Contents") (void)desktop::open_url("https://github.com/1ay1/ircpp#readme");
+        else if (l == "About") return tool(Tool::about);
         return {};
+    }
+
+    // ── the other windows ──────────────────────────────────────────────
+    static void commit_tool_cell(Model& m) {
+        if (m.field == Field::te_cell || m.field == Field::el_cell) tools::commit_cell(m);
+    }
+    static Cmd handle(Model& m, msg::OpenTool o) {
+        nav::close_popup(m.win);
+        nav::close_menus(m.win);
+        tools::Out out;
+        tools::open(m, o.tool, out);
+        return carry_out(m, std::move(out));
+    }
+    static Cmd handle(Model& m, msg::CloseTool c) {
+        tools::close(m, c.tool);
+        if (c.tool == Tool::preferences || c.tool == Tool::text_events) networks::save(m);
+        return {};
+    }
+    static Cmd handle(Model& m, msg::ToolHit h) {
+        tools::Out out;
+        // a click elsewhere in Preferences ends the edit of its entry
+        if (h.tool == Tool::preferences && m.field == Field::pref) networks::focus_field(m, Field::none, false);
+        tools::handle(m, h, out);
+        return carry_out(m, std::move(out));
+    }
+    /// What a tool asked for.
+    static Cmd carry_out(Model& m, tools::Out o) {
+        Cmd c = apply(m, std::move(o.fx));
+        for (const std::string& u : o.open_urls) c = Cmd::batch(std::move(c), open_link(m, u));
+        if (!o.open_folder.empty()) (void)desktop::open_folder(o.open_folder);
+        if (o.focus) focus(m, *o.focus);
+        if (!o.insert.empty()) { edit::insert(m.win.sess.input, o.insert); after_edit(m); }
+        if (o.save) networks::save(m);
+        if (!o.clipboard.empty()) c = Cmd::batch(std::move(c), Cmd{WriteClipboard{std::move(o.clipboard)}});
+        if (m.tools.prompt.ask == Ask::search && !tools::is_open(m, Tool::prompt) && !m.tools.prompt.value.empty()) {
+            // the prompt just answered a search
+            m.tools.search = m.tools.prompt.value;
+            m.tools.prompt.value.clear();
+            m.tools.search_line = -1;
+            search(m, -1);
+        }
+        return c;
+    }
+    /// Find the search text in the chat, from the last find towards the
+    /// top (dir -1) or the bottom (+1); select that line and show it.
+    static void search(Model& m, int dir) {
+        ChatState& ch = m.win.sess.chat;
+        const std::string want = networks::lower(m.tools.search);
+        if (want.empty() || ch.lines.empty()) return;
+        const int n = static_cast<int>(ch.lines.size());
+        int i = m.tools.search_line < 0 || m.tools.search_line >= n ? (dir < 0 ? n : -1) : m.tools.search_line;
+        for (int k = 0; k < n; ++k) {
+            i += dir;
+            if (i < 0 || i >= n) break;
+            if (ch.lines[static_cast<std::size_t>(i)].day) continue;
+            if (networks::lower(irc::strip_irc(ch.lines[static_cast<std::size_t>(i)].text)).contains(want)) {
+                m.tools.search_line = i;
+                chat_select::clear(ch);
+                ch.sel_anchor = ch.sel_end = i;
+                show_line(m, i);
+                return;
+            }
+        }
+        tools::say(m, std::format("\"{}\" isn't in this tab{}", m.tools.search, m.tools.search_line >= 0 ? " any further" : ""));
+    }
+    static void show_line(Model& m, int i) {
+        ChatState& ch = m.win.sess.chat;
+        ScrollState& sc = ch.scroll;
+        if (i < 0 || static_cast<std::size_t>(i) >= ch.tops.size()) return;
+        sc.offset.y = std::max(0.0f, ch.tops[static_cast<std::size_t>(i)] - sc.viewport.y / 3);
+        if (sc.max_offset.y > 0) sc.offset.y = std::min(sc.offset.y, sc.max_offset.y);
+    }
+    static void move_to_marker(Model& m) {
+        if (m.win.sess.chat.marker_after >= 0) show_line(m, m.win.sess.chat.marker_after);
     }
 
     /// The right-click menus' rows, by label.
@@ -615,6 +777,20 @@ private:
             return {};
         }
         if (l == "Open Dialog Window") return run("/query " + n);
+        if (l.starts_with("Add to Friends List")) return run("/notify " + n);
+        if (l == "Ignore") {
+            std::string mask = n + "!*@*";
+            if (const core::Session* s = m.client.session(here))
+                for (const core::Member& mb : s->members)
+                    if (mb.nick == n && !mb.host.empty()) mask = "*!*@" + mb.host;
+            Cmd c = run("/ignore " + mask);
+            networks::save(m);
+            return c;
+        }
+        if (l.starts_with("Send a File")) {
+            tools::message(m, "Send a File - ircpp", "ircpp doesn't send files (DCC) yet.");
+            return {};
+        }
         if (l == "User Info (WhoIs)") return run("/whois " + n);
         if (l == "Give Ops") return run("/op " + n);
         if (l == "Take Ops") return run("/deop " + n);
@@ -710,13 +886,19 @@ private:
     static Cmd submit(Model& m) {
         InputState& in = m.win.sess.input;
         if (in.text.empty()) return {};
-        const std::string line = in.text;
-        m.history.push(line);
+        const std::string typed = in.text;
+        m.history.push(typed);
         edit::clear(in);
         after_edit(m);
         m.win.sess.cmd_open = false;
         m.win.sess.chat.scroll.offset.y = 1.0e9f;
-        return apply(m, m.client.input(m.client.focused(), line, now()));
+        // the user's own commands, then Auto Replace
+        if (const auto lines = tools::user_command(m, typed)) {
+            Cmd c;
+            for (const std::string& l : *lines) c = Cmd::batch(std::move(c), apply(m, m.client.input(m.client.focused(), l, now())));
+            return c;
+        }
+        return apply(m, m.client.input(m.client.focused(), tools::auto_replace(m, typed), now()));
     }
 
     static void complete(Model& m) {
@@ -785,12 +967,21 @@ private:
     static Cmd handle(Model& m, msg::UserButton b) {
         const auto& sel = m.win.sess.user_sel;
         if (sel.empty() || b.i < 0 || b.i >= static_cast<int>(m.win.ulist_buttons.size())) return {};
-        const std::string nick = m.win.sess.users[static_cast<std::size_t>(sel.front())].nick;
+        const auto& users = m.win.sess.users;
+        const std::string nick = users[static_cast<std::size_t>(sel.front())].nick;
+        std::string all;
+        for (int i : sel)
+            if (i >= 0 && i < static_cast<int>(users.size())) (all += all.empty() ? "" : " ") += users[static_cast<std::size_t>(i)].nick;
+        // the button's command, from Settings > User List Buttons
         const std::string& what = m.win.ulist_buttons[static_cast<std::size_t>(b.i)];
-        const std::string cmd = what == "Op" ? "/op " : what == "DeOp" ? "/deop " : what == "Ban" ? "/ban "
-                              : what == "Kick" ? "/kick " : what == "Dialog" ? "/query " : "";
-        if (cmd.empty()) return {};
-        return apply(m, m.client.input(m.client.focused(), cmd + nick, now()));
+        for (const auto& r : tools::list_rows(m, "buttons"))
+            if (r.size() >= 2 && r[0] == what && !r[1].empty()) {
+                tools::Codes codes = tools::codes_here(m, {}, nick);
+                codes.nicks = all;
+                const std::string c = tools::expand_codes(r[1], codes);
+                return apply(m, m.client.input(m.client.focused(), c.starts_with('/') ? c : "/" + c, now()));
+            }
+        return {};
     }
 
     // ── the Network List ───────────────────────────────────────────────
@@ -885,13 +1076,19 @@ private:
     static Cmd handle(Model& m, msg::FocusField f) {
         if (m.field == Field::rename && f.field != Field::rename) finish_rename(m);
         if (m.field == Field::ne_cell && f.field != Field::ne_cell) networks::commit_cell(m);
+        if ((m.field == Field::te_cell || m.field == Field::el_cell) && f.field != m.field) tools::commit_cell(m);
         if (m.field != f.field) networks::focus_field(m, f.field, false);
         return {};
     }
     /// A press in a dialog entry: it takes the caret, which lands under the
     /// pointer (a double press takes the word, a triple all of it).
     static Cmd handle(Model& m, msg::FieldPress p) {
+        if (p.field == Field::pref && m.tools.prefs.edit.row != p.row) {
+            networks::focus_field(m, Field::none, false);   // another row: a fresh caret
+            m.tools.prefs.edit.row = p.row;
+        }
         (void)handle(m, msg::FocusField{p.field});
+        if (p.field == Field::pref) m.tools.prefs.edit.row = p.row;
         const std::vector<float>* xs = field_xs(m, p.field);
         (void)networks::edit_field(m, false, [&](InputState& in) {
             if (xs != nullptr) in.xs = *xs;
@@ -917,6 +1114,8 @@ private:
             case Field::ne_nick: case Field::ne_nick2: case Field::ne_real: case Field::ne_user: case Field::ne_password:
                 return &m.netedit.xs[static_cast<std::size_t>(static_cast<int>(f) - static_cast<int>(Field::ne_nick))];
             case Field::ne_cell: return &m.netedit.xs[5];
+            case Field::jump: case Field::prompt: case Field::cl_find: case Field::pref: case Field::te_cell: case Field::el_cell:
+                return tools::xs_of(m, f);
             case Field::none: return nullptr;
         }
         return nullptr;
@@ -993,11 +1192,64 @@ private:
     // ── typing in the network windows ───────────────────────────────────
     static Cmd handle(Model& m, msg::WinText t) {
         if (t.text.empty()) return {};
+        if (const auto tool = tool_of(t.window)) {
+            // typing in a tool window goes to its entry
+            if (tools::tool_of_field(m.field) != tool) {
+                const Field f = tools::default_field(*tool);
+                if (f == Field::none) return {};
+                networks::focus_field(m, f, false);
+            }
+        }
         networks::type(m, t.text);
+        after_tool_edit(m);
         return {};
     }
+    /// An edit in a tool's entry: what it changes, it changes as you type.
+    static void after_tool_edit(Model& m) {
+        if (m.field == Field::pref) tools::apply_prefs(m);
+        if (m.field == Field::jump) m.tools.jump.selected = 0;
+    }
+    /// A key in a tool window: its own keys first, then its entry's editing.
+    static Cmd tool_key(Model& m, Tool t, msg::WinKey k) {
+        tools::Out out;
+        const bool cmd = k.mods.ctrl || k.mods.super;
+        if (cmd && k.key == Key::w) { tools::close(m, t); return {}; }
+        if (cmd && k.key == Key::c && m.field == Field::none) {
+            // copy the selected row of a list
+            if (t == Tool::url_grabber) tools::handle(m, {t, tools::on_button, 1, 1}, out);
+            return carry_out(m, std::move(out));
+        }
+        if (tools::key(m, t, k.key, k.mods, out)) return carry_out(m, std::move(out));
+        if (tools::tool_of_field(m.field) != t) {
+            // a key for an entry that isn't here: give the window's own entry the caret
+            const Field f = tools::default_field(t);
+            if (f == Field::none) return {};
+            networks::focus_field(m, f, false);
+        }
+        if (k.key == Key::tab) return {};
+        Cmd c = edit_key(m, k);
+        after_tool_edit(m);
+        return c;
+    }
     static Cmd handle(Model& m, msg::WinKey k) {
-        const bool list = k.window == network_list_window;
+        if (const auto tool = tool_of(k.window)) return tool_key(m, *tool, k);
+        if (takes_edit_key(m, k)) return edit_key(m, k);
+        return network_key(m, k);
+    }
+    /// Whether a key is one of the editing keys every dialog entry shares.
+    static bool takes_edit_key(const Model& m, const msg::WinKey& k) {
+        const bool cmd = k.mods.ctrl || k.mods.super;
+        if (cmd && m.field != Field::none)
+            switch (k.key) {
+                case Key::a: case Key::c: case Key::x: case Key::v: case Key::backspace: case Key::left: case Key::right: return true;
+                default: break;
+            }
+        switch (k.key) {
+            case Key::backspace: case Key::del: case Key::left: case Key::right: case Key::home: case Key::end: return true;
+            default: return false;
+        }
+    }
+    static Cmd edit_key(Model& m, msg::WinKey k) {
         const bool cmd = k.mods.ctrl || k.mods.super;
         using edit::Move;
         const auto move = [&](Move how) {
@@ -1037,6 +1289,13 @@ private:
             case Key::right: return move(k.mods.alt ? Move::word_right : Move::right);
             case Key::home:  return move(Move::home);
             case Key::end:   return move(Move::end);
+            default: break;
+        }
+        return {};
+    }
+    static Cmd network_key(Model& m, msg::WinKey k) {
+        const bool list = k.window == network_list_window;
+        switch (k.key) {
             case Key::escape:
                 if (m.field == Field::rename) { m.netlist.edit_row = -1; networks::focus_field(m, Field::none, false); return {}; }
                 if (m.field == Field::ne_cell) { m.netedit.edit_row = -1; networks::focus_field(m, Field::none, false); return {}; }
@@ -1116,6 +1375,9 @@ std::optional<Msg> ClientApp::on(const Model& m, const Clicked& c) {
     if (const int i = which(c.node, "ulbtn", static_cast<int>(w.ulist_buttons.size())); i >= 0) return msg::UserButton{i};
     if (c.node == node_id("chat", 1)) return msg::JumpBottom{};
     if (const int k = which(c.node, "chat-url", static_cast<int>(w.sess.chat.urls.size())); k >= 0) return msg::OpenLink{k};
+    // the windows the menus open
+    if (c.button == MouseButton::left)
+        if (const auto h = tools::hit(m, c.node, c.count)) return *h;
     // the Network List window
     if (const int i = which(c.node, "nl-net", static_cast<int>(m.netlist.networks.size())); i >= 0) return msg::NetPick{i, c.count >= 2};
     if (const int i = which(c.node, "nl-user", 4); i >= 0) return msg::FocusField{static_cast<Field>(static_cast<int>(Field::nick1) + i)};
@@ -1176,6 +1438,16 @@ ClientApp::Cmd ClientApp::handle(Model& m, msg::KeyDown k) {
             if (k.key == digits[i]) { focus(m, m.rows.at(i)); return {}; }
     }
     if (cmd) {
+        // Ctrl+Shift: the Window menu's shortcuts
+        if (k.mods.shift) {
+            switch (k.key) {
+                case Key::i: return handle(m, msg::OpenTool{Tool::mentions});
+                case Key::m: move_to_marker(m); return {};
+                case Key::c: return copy(m);
+                case Key::g: search(m, 1); return {};
+                default: break;
+            }
+        }
         switch (k.key) {
             case Key::a: edit::select_all(in); return {};
             case Key::c: if (in.has_selection()) return Cmd{WriteClipboard{edit::selected_text(in)}}; return copy(m);
@@ -1197,11 +1469,20 @@ ClientApp::Cmd ClientApp::handle(Model& m, msg::KeyDown k) {
             case Key::right: edit::move(in, edit::Move::word_right, k.mods.shift); return {};
             case Key::home: m.win.sess.chat.scroll.offset.y = 0; return {};
             case Key::end: return handle(m, msg::JumpBottom{});
+            case Key::j: return handle(m, msg::OpenTool{Tool::jump_to});
+            case Key::m: m.client.mark_read(m.client.focused()); return {};
+            case Key::f: tools::ask(m, Ask::search, "Search Text - ircpp", "Find:", m.tools.search); return {};
+            case Key::g: search(m, -1); return {};
+            case Key::comma: return handle(m, msg::OpenTool{Tool::preferences});
             default: return {};
         }
     }
     switch (k.key) {
         case Key::enter: return submit(m);
+        case Key::f11: m.win.menu.fullscreen = !m.win.menu.fullscreen; return Cmd{SetFullscreen{m.win.menu.fullscreen}};
+        case Key::f9: m.win.menu.menubar = !m.win.menu.menubar; return {};
+        case Key::f7: m.win.menu.userlist = !m.win.menu.userlist; return {};
+        case Key::f1: (void)desktop::open_url("https://github.com/1ay1/ircpp#readme"); return {};
         case Key::tab: complete(m); after_edit(m); return {};
         case Key::backspace: edit::backspace(in, k.mods.alt); after_edit(m); return {};
         case Key::del: edit::delete_forward(in); after_edit(m); return {};
@@ -1418,6 +1699,79 @@ int self_check(AppConfig cfg) {
         ok(M().networks.size() == nets, "Remove removes it");
         in(network_list_window, node_id("nl-close"));
         ok(!M().netlist_open, "Close closes the Network List");
+
+        // the windows the menus open
+        app.press_key(Key::j, Mods{.ctrl = true});
+        ok(tools::is_open(M(), Tool::jump_to) && M().field == Field::jump, "Ctrl+J opens Jump To with the caret in its entry");
+        if (auto* jw = app.host().child_window(window_of(Tool::jump_to))) {
+            jw->type("ircpp");
+            app.tick();
+            ok(M().tools.jump.query == "ircpp", "typing filters Jump To");
+            const core::SessionId was = M().client.focused();
+            jw->press_key(Key::enter, Mods{});
+            app.tick();
+            ok(!tools::is_open(M(), Tool::jump_to), "Enter jumps and closes it");
+            const core::Session* s = M().client.session(M().client.focused());
+            ok(s != nullptr && s->name == "#ircpp" && (was != M().client.focused() || s->name == "#ircpp"), "to the session it matched");
+        }
+        app.send(msg::OpenTool{Tool::url_grabber});
+        ok(tools::is_open(M(), Tool::url_grabber) && !M().client.urls.empty(), "the URL Grabber has the demo's links");
+        in(window_of(Tool::url_grabber), node_id("ug-list", 0));
+        ok(M().tools.url_sel == 0, "a click picks a link");
+        app.send(msg::CloseTool{Tool::url_grabber});
+
+        app.send(msg::OpenTool{Tool::preferences});
+        ok(tools::is_open(M(), Tool::preferences), "Preferences opens");
+        {
+            const bool was = M().prefs.color_nicks;
+            const auto rows = pref_rows("Appearance", M().tools.prefs.values);
+            int row = -1;
+            for (std::size_t r = 0; r < rows.size(); ++r) if (rows[r].label == "Colored nick names") row = static_cast<int>(r);
+            in(window_of(Tool::preferences), node_id("pref", static_cast<std::size_t>(row)));
+            ok(M().prefs.color_nicks != was, "a Preferences toggle changes the look at once");
+            in(window_of(Tool::preferences), node_id("pref", static_cast<std::size_t>(row)));
+            ok(M().prefs.color_nicks == was, "and back");
+        }
+        in(window_of(Tool::preferences), node_id("pref-close"));
+        ok(!tools::is_open(M(), Tool::preferences), "Close closes Preferences");
+
+        app.send(msg::OpenTool{Tool::ignore_list});
+        in(window_of(Tool::ignore_list), node_id("ig-btn", 0));
+        ok(tools::is_open(M(), Tool::prompt) && M().field == Field::prompt, "Ignore list: Add asks for a mask");
+        if (auto* pw = app.host().child_window(window_of(Tool::prompt))) {
+            pw->type("troll");
+            app.tick();
+            pw->press_key(Key::enter, Mods{});
+            app.tick();
+        }
+        ok(M().client.ignores.size() == 1 && M().client.ignores[0].mask == "troll!*@*", "and Enter adds it");
+        in(window_of(Tool::ignore_list), node_id("ig-list-tog", 0 * 16 + 1));
+        ok((M().client.ignores[0].what & core::Ignore::channel) == 0, "a toggle in the list flips what's ignored");
+        in(window_of(Tool::ignore_list), node_id("ig-btn", 2));
+        ok(M().client.ignores.empty(), "Clear empties it");
+        app.send(msg::CloseTool{Tool::ignore_list});
+
+        app.send(msg::OpenTool{Tool::char_chart});
+        in(window_of(Tool::char_chart), node_id("chart", 0 * 32 + 1));
+        ok(!M().win.sess.input.text.empty(), "a Character Chart click types the character");
+        app.send(msg::CloseTool{Tool::char_chart});
+        app.press_key(Key::u, Mods{.ctrl = true});
+
+        app.send(msg::OpenTool{Tool::edit_list});
+        ok(tools::is_open(M(), Tool::edit_list), "a Settings list opens");
+        app.send(msg::CloseTool{Tool::edit_list});
+        for (Tool t : {Tool::about, Tool::raw_log, Tool::mentions, Tool::friends, Tool::text_events, Tool::keys, Tool::plugins,
+                       Tool::dcc_chat, Tool::transfers, Tool::channel_list})
+            app.send(msg::OpenTool{t});
+        app.tick();
+        ok(M().tools.open.size() == 10, "every other window opens");
+        for (Tool t : std::vector<Tool>{M().tools.open}) app.send(msg::CloseTool{t});
+        ok(M().tools.open.empty(), "and closes");
+
+        // the user's own commands, and their codes
+        const auto uc = tools::user_command(M(), "/j #ircpp-test");
+        ok(uc && uc->size() == 1 && uc->front() == "/join #ircpp-test", "a user command expands (J = join &2)");
+        ok(tools::auto_replace(M(), "teh cat") == "the cat", "Auto Replace swaps typed words");
         std::printf("%s\n", fails == 0 ? "PASS" : "FAIL");
         return fails;
     });

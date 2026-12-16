@@ -86,6 +86,8 @@ struct EditListState {
     int edit_col = -1;           ///< the selected row's cell being edited (-1 none)
     std::string edit_text;
     ScrollState scroll{};          ///< the list's; the state must live in the model
+    int edit_caret = -1, edit_anchor = -1;
+    std::vector<float>* edit_xs = nullptr;   ///< written: the cell entry's caret positions
 };
 
 /// The editor: the two editable columns in a framed list, then Add, Delete,
@@ -97,6 +99,9 @@ struct EditListState {
     ls.edit_row = s.edit_col >= 0 ? s.selected : -1;
     ls.edit_col = s.edit_col;
     ls.edit_text = s.edit_text;
+    ls.edit_caret = s.edit_caret;
+    ls.edit_anchor = s.edit_anchor;
+    ls.edit_xs = s.edit_xs;
     ls.scroll = &s.scroll;
     return (v(node(list_view(u, "el-list", "el-head", {{p.col1, 150}, {p.col2, 0, true}}, ls)) | grow(1, 1) | min_size(0, 0),
               node(spread_buttons(u, "el-btn", {"Add", "Delete", "Cancel", "Save"})) | margin(2, 0))
@@ -117,6 +122,8 @@ struct TextEventsState {
     std::string edit_text;
     ChatState preview;             ///< what Test All / an edit printed
     ScrollState scroll{};          ///< the list's; the state must live in the model
+    int edit_caret = -1, edit_anchor = -1;
+    std::vector<float>* edit_xs = nullptr;   ///< written: the cell entry's caret positions
 };
 
 [[nodiscard]] inline Node text_events(const Ui& u, const TextEventsState& s) {
@@ -124,7 +131,10 @@ struct TextEventsState {
     ListState ev;
     for (const EventFormat& e : s.events) ev.rows.push_back({e.name, e.format});
     if (s.selected >= 0) ev.selected = {s.selected};
-    if (s.edit >= 0) { ev.edit_row = s.selected; ev.edit_col = 1; ev.edit_text = s.edit_text; }
+    if (s.edit >= 0) {
+        ev.edit_row = s.selected; ev.edit_col = 1; ev.edit_text = s.edit_text;
+        ev.edit_caret = s.edit_caret; ev.edit_anchor = s.edit_anchor; ev.edit_xs = s.edit_xs;
+    }
     ev.scroll = &s.scroll;
     ListState args;
     if (s.selected >= 0 && s.selected < static_cast<int>(s.events.size()))

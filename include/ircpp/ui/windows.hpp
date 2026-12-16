@@ -363,6 +363,49 @@ struct Setting {
     return {};
 }
 
+/// The choices a Preferences combo box steps through (its first is the default).
+[[nodiscard]] inline std::vector<std::string> pref_choices(std::string_view label) {
+    if (label == "Cursor:") return {"Line", "Block", "Underline"};
+    if (label == "Nick completion sorted:") return {"A-Z", "Last-spoke order"};
+    if (label == "User list sorted by:") return {"A-Z, ops first", "A-Z", "Z-A, ops last", "Z-A", "Unsorted"};
+    if (label == "Show user list at:") return {"Right (upper)", "Right (lower)", "Left (upper)", "Left (lower)"};
+    if (label == "Lag meter:" || label == "Throttle meter:") return {"Graphical", "Off", "Text", "Both"};
+    if (label == "Switcher type:") return {"Tree", "Tabs"};
+    if (label == "Focus new tabs:") return {"Only requested tabs", "Always", "Never"};
+    if (label == "Placement of notices:") return {"Automatic", "In an extra tab", "In the server tab"};
+    if (label == "Show channel switcher at:") return {"Left (upper)", "Left (lower)", "Right (upper)", "Right (lower)", "Top", "Bottom", "Hidden"};
+    if (label == "Open channels in:" || label == "Open dialogs in:" || label == "Open utilities in:") return {"Tabs", "Windows"};
+    if (label == "Ban Type:") return {"*!*@*.host", "*!*@domain", "*!*user@*.host", "*!*user@domain"};
+    if (label == "Type:") return {"(Disabled)", "Wingate", "SOCKS4", "SOCKS5", "HTTP"};
+    if (label == "Use proxy for:") return {"All connections", "IRC server only", "DCC only"};
+    if (label == "Auto accept file offers:") return {"Ask for confirmation", "Browse for save folder every time", "Save without interaction"};
+    return {};
+}
+
+/// The saved value of a setting: "Page/Label" in `values`, else its default.
+[[nodiscard]] inline std::string pref_key(std::string_view page, std::string_view label) {
+    return std::string{page} + "/" + std::string{label};
+}
+
+/// A page's rows with the saved values laid over the defaults.
+[[nodiscard]] inline std::vector<Setting> pref_rows(std::string_view page, const std::vector<std::pair<std::string, std::string>>& values,
+                                                   bool mac = false) {
+    std::vector<Setting> rows = pref_page(page, mac);
+    for (Setting& r : rows) {
+        if (r.kind == Setting::header || r.kind == Setting::note || r.label.empty()) continue;
+        const std::string k = pref_key(page, r.label);
+        for (const auto& [key, v] : values) if (key == k) r.value = v;
+    }
+    return rows;
+}
+
+/// The entry with the caret on a settings page, and where its caret is.
+struct PrefEdit {
+    int row = -1;                       ///< -1: none
+    int caret = -1, anchor = -1;
+    std::vector<float>* xs = nullptr;   ///< written: its caret positions
+};
+
 namespace detail {
 
 /// The colour page's swatches.
@@ -403,11 +446,20 @@ namespace detail {
 }  // namespace detail
 
 /// One settings page: its big bold title and the grid of rows.
-[[nodiscard]] inline Node pref_page_view(const Ui& u, std::string_view title, const std::vector<Setting>& rows) {
+[[nodiscard]] inline Node pref_page_view(const Ui& u, std::string_view title, const std::vector<Setting>& rows, const PrefEdit& ed = {}) {
     const Look& L = u.L;
     std::vector<Node> out;
     out.push_back((h(text_owned(std::string{title}) | font(L.ui_size * 1.2f) | bold | fg(L.ui.fg)) | margin(2, 1)).build());
     const float label_w = 260;
+    const auto entry_opts = [&](const Setting& r, std::size_t i) {
+        EntryOpts o{.sensitive = r.sensitive};
+        if (static_cast<int>(i) != ed.row) return o;
+        o.focused = true;
+        o.caret = ed.caret;
+        o.xs = ed.xs;
+        if (ed.anchor >= 0) { o.sel_from = ed.anchor; o.sel_to = ed.caret < 0 ? static_cast<int>(r.value.size()) : ed.caret; }
+        return o;
+    };
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const Setting& r = rows[i];
         const Rgb ink = r.sensitive ? L.ui.fg : L.ui.dim;
@@ -431,11 +483,11 @@ namespace detail {
                 break;
             }
             case Setting::entry_:
-                out.push_back((h(label_c(u, r.label, ink) | width(label_w), node(entry(u, "pref", r.value, {.sensitive = r.sensitive}, i)))
+                out.push_back((h(label_c(u, r.label, ink) | width(label_w), node(entry(u, "pref", r.value, entry_opts(r, i), i)))
                                | align(Align::center) | margin(0, 0, 0, 12) | fill_width()).build());
                 break;
             case Setting::file:
-                out.push_back((h(label_c(u, r.label, ink) | width(label_w), node(entry(u, "pref", r.value, {.sensitive = r.sensitive}, i)),
+                out.push_back((h(label_c(u, r.label, ink) | width(label_w), node(entry(u, "pref", r.value, entry_opts(r, i), i)),
                                  node(button(u, "pref-browse", "Browse\u2026", {}, i)))
                                | gap(3) | align(Align::center) | margin(0, 0, 0, 12) | fill_width()).build());
                 break;
@@ -453,9 +505,14 @@ namespace detail {
                     for (const char* t : {"Channel Message", "Private Message", "Highlighted Message"})
                         k.push_back(Node(text_owned(t) | font(L.ui_size * 0.833f) | bold | fg(L.ui.fg) | width(120)));
                 } else {
-                    for (std::size_t j = 0; j < 3; ++j)
-                        k.push_back((h(node(check_box(u, j < r.value.size() && r.value[j] == '1', false, true, false)))
-                                     | width(120) | center).build());
+                    for (std::size_t j = 0; j < 3; ++j) {
+                        const std::size_t id = i * 3 + j;
+                        Node c = (h(node(check_box(u, j < r.value.size() && r.value[j] == '1', u.hov("pref-alert", id), true, false)))
+                                  | width(120) | center).build();
+                        c.style().id = node_id("pref-alert", id);
+                        c.style().cursor = CursorShape::arrow;
+                        k.push_back(std::move(c));
+                    }
                 }
                 out.push_back((h_list(std::move(k)) | align(Align::center) | margin(0, 0, 4, 12)).build());
                 break;
@@ -472,6 +529,9 @@ struct PrefsState {
     std::string page = "Appearance";
     std::string note = "Changes are applied and saved as you make them.";
     SoundsState sounds{};
+    std::vector<std::pair<std::string, std::string>> values;   ///< "Page/Label" = value: what differs from the defaults
+    PrefEdit edit{};
+    ScrollState scroll{};      ///< the page's; the state must live in the model
 };
 
 [[nodiscard]] inline Node preferences(const Ui& u, const PrefsState& s, bool mac = false) {
@@ -497,7 +557,10 @@ struct PrefsState {
     Node page = s.page == "Sounds"
         ? frame(u, (v(h(text<"Sounds"> | font(L.ui_size * 1.2f) | bold | fg(L.ui.fg)) | margin(8, 7, 0, 7),
                       node(sounds_page(u, s.sounds)) | grow(1, 1) | min_size(0, 0)) | fill_both() | bg(L.ui.bg)).build())
-        : frame(u, (node(pref_page_view(u, s.page, pref_page(s.page, mac))) | clip | fill_both() | bg(L.ui.bg)).build());
+        : frame(u, (h(v(node(pref_page_view(u, s.page, pref_rows(s.page, s.values, mac), s.edit)) | min_size(0, 0)) | align(Align::start)
+                          | scroll(s.scroll) | grow(1, 1) | min_size(0, 0) | clip,
+                      node(s.scroll.scrollable_y() ? vscrollbar(u, s.scroll, L.ui.fg, L.ui.bg, "pref-sb") : Node(gap_box(0, 0))))
+                    | align(Align::stretch) | fill_both() | bg(L.ui.bg)).build());
     return (v(h(node(std::move(cats)), node(std::move(page)) | grow(1, 1) | min_size(0, 0)) | gap(4) | grow(1, 1) | min_size(0, 0),
               h(dim_label(u, s.note) | grow(), node(button(u, "pref-close", "_Close", {.is_default = true, .min_width = 85})))
                   | gap(8) | align(Align::center))
@@ -512,57 +575,78 @@ struct ChannelListState {
     int users_total = 0, channels_total = 0;
     std::string find;
     ScrollState scroll{};
+    std::string min_users = "5", max_users = "9999";
+    bool in_name = true, in_topic = true;
+    bool downloading = false;     ///< a LIST reply is coming in
+    bool can_download = true;     ///< the network is connected
+    int sort_column = 1;          ///< 0 name, 1 users, 2 topic
+    bool ascending = false;
+    bool find_focused = false;
+    int caret = -1, anchor = -1;  ///< the Find entry's caret and selection
+    std::vector<float>* xs = nullptr;   ///< written: the Find entry's caret positions
 };
 
 [[nodiscard]] inline Node channel_list(const Ui& u, const ChannelListState& s) {
     ListState ls;
     ls.rows = s.channels;
     if (s.selected >= 0) ls.selected = {s.selected};
-    ls.sort_column = 0;
+    ls.sort_column = s.sort_column;
+    ls.ascending = s.ascending;
     ls.compact = true;
     ls.scroll = &s.scroll;
     int users = 0;
     for (const auto& r : s.channels) users += r.size() > 1 ? std::atoi(r[1].c_str()) : 0;
-    const std::string caption = "Displaying " + std::to_string(users) + "/" + std::to_string(s.users_total) + " users on " +
-                                std::to_string(s.channels.size()) + "/" + std::to_string(s.channels_total) + " channels.";
+    const std::string caption = s.downloading && s.channels_total == 0
+        ? std::string{"Downloading the channel list\u2026"}
+        : "Displaying " + std::to_string(users) + "/" + std::to_string(s.users_total) + " users on " +
+          std::to_string(s.channels.size()) + "/" + std::to_string(s.channels_total) + " channels.";
     const auto lrow = [&](std::string_view l, Node w) {
         return (h(label(u, l) | width(90), node(std::move(w))) | gap(12) | align(Align::center) | fill_width()).build();
     };
-    Node left = (v(node(lrow("Find:", entry(u, "cl-find", s.find, {.focused = true}))),
-                   node(lrow("Search type:", combo(u, "cl-type", "Simple Search", true, 220))),
-                   node(lrow("Look in:", (h(node(check(u, "cl-look", true, "Channel name", true, 0)),
-                                            node(check(u, "cl-look", true, "Topic", true, 1))) | gap(12)).build())),
-                   node(lrow("Show only:", (h(label(u, "channels with"), node(spin(u, "cl-min", "5")) | width(90), label(u, "to"),
-                                              node(spin(u, "cl-max", "9999")) | width(90), label(u, "users.")) | gap(9) | align(Align::center)).build())))
-                 | gap(3) | grow(1, 1)).build();
+    EntryOpts fo{.focused = s.find_focused, .xs = s.xs};
+    if (s.find_focused) {
+        fo.caret = s.caret;
+        if (s.anchor >= 0) { fo.sel_from = s.anchor; fo.sel_to = s.caret < 0 ? static_cast<int>(s.find.size()) : s.caret; }
+    }
+    Node left = (v(node(lrow("Find:", entry(u, "cl-find", s.find, fo))),
+                   node(lrow("Look in:", (h(node(check(u, "cl-look", s.in_name, "Channel name", true, 0)),
+                                            node(check(u, "cl-look", s.in_topic, "Topic", true, 1))) | gap(12)).build())),
+                   node(lrow("Show only:", (h(label(u, "channels with"), node(spin(u, "cl-min", s.min_users)) | width(90), label(u, "to"),
+                                              node(spin(u, "cl-max", s.max_users)) | width(90), label(u, "users.")) | gap(9) | align(Align::center)).build())))
+                 | gap(3) | grow(1, 1) | min_size(0, 0)).build();
     const auto b = [&](std::string_view l, std::size_t i, bool sens = true) {
         return (node(button(u, "cl-btn", l, {.sensitive = sens}, i)) | fill_width()).build();
     };
     Node right = (v(node(b("_Join Channel", 0, s.selected >= 0)), node(b("Save _List\u2026", 1, !s.channels.empty())),
-                    node(b("_Download List", 2)), node(b("_Search", 3)))
+                    node(b(s.downloading ? "Downloading\u2026" : "_Download List", 2, s.can_download && !s.downloading)))
                   | gap(3) | width(150)).build();
     return (v(label(u, caption),
-              node(list_view(u, "cl-list", "cl-head", {{"Channel", 96}, {"Users", 60, false, true}, {"Topic", 0, true}}, ls))
+              node(list_view(u, "cl-list", "cl-head", {{"Channel", 140}, {"Users", 60, false, true}, {"Topic", 0, true}}, ls))
                   | grow(1, 1) | min_size(0, 0),
               h(node(std::move(left)), node(vline(u.L.ui.borders)), node(std::move(right))) | gap(12) | align(Align::stretch))
             | gap(12) | pad(6) | fill_both() | bg(u.L.ui.bg)).build();
 }
 
-// ── Ban List ────────────────────────────────────────────────────────────
+// ── Ban List ───────────────────────────────────────────────────────────────────────
 
-[[nodiscard]] inline Node ban_list(const Ui& u, const std::vector<std::vector<std::string>>& bans, std::vector<int> selected) {
+/// `modes`: which lists show (Bans, Exempts, Invites, Quiets); `can`: you
+/// may change them (an operator, online).
+[[nodiscard]] inline Node ban_list(const Ui& u, const std::vector<std::vector<std::string>>& bans, std::vector<int> selected,
+                                   std::array<bool, 4> modes = {true, false, false, false}, bool can = true,
+                                   const ScrollState* scroll = nullptr) {
     ListState ls;
     ls.rows = bans;
     ls.selected = std::move(selected);
     ls.sort_column = 3;
+    ls.scroll = scroll;
     const bool any = !ls.selected.empty();
     return (v(node(list_view(u, "bl-list", "bl-head", {{"Type", 70}, {"Mask", 0, true}, {"From", 160}, {"Date", 170}}, ls))
                   | grow(1, 1) | min_size(0, 0),
-              h(node(check(u, "bl-mode", true, "Bans", true, 0)), node(check(u, "bl-mode", false, "Exempts", true, 1)),
-                node(check(u, "bl-mode", false, "Invites", true, 2)), node(check(u, "bl-mode", false, "Quiets", true, 3))) | gap(16),
-              h(node(button(u, "bl-btn", "Remove", {.sensitive = any}, 0)) | grow(),
-                node(button(u, "bl-btn", "Crop", {.sensitive = any && ls.selected.size() < bans.size()}, 1)) | grow(),
-                node(button(u, "bl-btn", "Clear", {}, 2)) | grow(),
+              h(node(check(u, "bl-mode", modes[0], "Bans", true, 0)), node(check(u, "bl-mode", modes[1], "Exempts", true, 1)),
+                node(check(u, "bl-mode", modes[2], "Invites", true, 2)), node(check(u, "bl-mode", modes[3], "Quiets", true, 3))) | gap(16),
+              h(node(button(u, "bl-btn", "Remove", {.sensitive = any && can}, 0)) | grow(),
+                node(button(u, "bl-btn", "Crop", {.sensitive = can && any && ls.selected.size() < bans.size()}, 1)) | grow(),
+                node(button(u, "bl-btn", "Clear", {.sensitive = can && !bans.empty()}, 2)) | grow(),
                 node(button(u, "bl-btn", "Refresh", {}, 3)) | grow()) | pad(5) | fill_width())
             | gap(3) | pad(3) | fill_both() | bg(u.L.ui.bg)).build();
 }

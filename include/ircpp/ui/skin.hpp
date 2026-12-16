@@ -32,6 +32,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <vector>
 
 namespace ircpp::ui {
 
@@ -196,9 +197,22 @@ struct Skin {
                 .radius = radius, .pal_light = pl, .pal_dark = pd};
 }
 
+/// Every theme has the same layout: the modern engine, compact, square.
+/// Themes are colours only (window and chat), so switching never moves a thing.
+inline void unify(Skin& s) {
+    s.engine = Engine::modern;
+    s.compact = true;
+    s.radius = 2;
+    s.control_h = 26;
+    s.scrollbar_w = 10;
+    s.check_size = 15;
+    s.colorize_scrollbar = false;
+}
+
 /// Every theme ircpp knows, the default first.
 [[nodiscard]] inline std::span<const Skin> skins() {
-    static const Skin all[] = {
+    static const std::vector<Skin> all = [] {
+    std::vector<Skin> v{
         // the default: Frost, cool blue-greys and an ice-blue accent, compact
         scheme_skin("ircpp", "Frost",
             {0xfbfcfd, 0xf0f3f6, 0xe2e7ed, 0x7d8896, 0x1b232d, 0xdc3545, 0xe5702a, 0xb07d00, 0x1f9d6b, 0x0a96b0, 0x1f74e8, 0x7c5ce0, 0xc93d8a, 0x1f74e8},
@@ -210,7 +224,7 @@ struct Skin {
             {0x1a1c22, 0x202329, 0x2c3039, 0x7c8291, 0xe3e5ea, 0xff6369, 0xffa94d, 0xf5d565, 0x4cc38a, 0x3dd6e0, 0x6aa6ff, 0xa78bfa, 0xf472b6, 0x7c7ff5}),
 
         // ── classic desktop looks ──
-        {.id = "clearlooks", .name = "Clearlooks (GTK2)", .engine = Engine::clearlooks,
+        {.id = "clearlooks", .name = "Clearlooks", .engine = Engine::clearlooks,
          .light = {.bg = hex(0xedeceb), .fg = hex(0x000000), .base = hex(0xffffff), .text = hex(0x1a1a1a),
                    .selected_bg = hex(0x86abd9), .selected_fg = hex(0xffffff), .borders = hex(0x9d9a97),
                    .dim = hex(0x9b9895), .tooltip_bg = hex(0xf5f5b5), .tooltip_fg = hex(0x000000),
@@ -219,7 +233,7 @@ struct Skin {
                   .selected_bg = hex(0x5d7fae), .selected_fg = hex(0xffffff), .borders = hex(0x23221f),
                   .dim = hex(0x8a8884), .tooltip_bg = hex(0x2b2b28), .tooltip_fg = hex(0xeeeeec),
                   .destructive = hex(0xc01c28), .throttle = hex(0xe5a50a)}},
-        {.id = "adwaita", .name = "Adwaita (GTK3)", .engine = Engine::adwaita,
+        {.id = "adwaita", .name = "Adwaita", .engine = Engine::adwaita,
          .light = {.bg = hex(0xf6f5f4), .fg = hex(0x2e3436), .base = hex(0xffffff), .text = hex(0x000000),
                    .selected_bg = hex(0x3584e4), .selected_fg = hex(0xffffff), .borders = hex(0xcdc7c2),
                    .dim = hex(0x929595), .tooltip_bg = hex(0xf6f5f4), .tooltip_fg = hex(0x2e3436),
@@ -287,6 +301,9 @@ struct Skin {
             {0x0a0f0a, 0x0d150d, 0x143214, 0x3c7a3c, 0x33ff66, 0xff5555, 0xffaa33, 0xddff55, 0x33ff66, 0x66ffcc, 0x55ccff, 0xcc99ff, 0xff77cc, 0x1f8f3f},
             {0x0a0f0a, 0x0d150d, 0x143214, 0x3c7a3c, 0x33ff66, 0xff5555, 0xffaa33, 0xddff55, 0x33ff66, 0x66ffcc, 0x55ccff, 0xcc99ff, 0xff77cc, 0x1f8f3f}, Engine::clearlooks, 0),
     };
+    for (Skin& s : v) unify(s);
+    return v;
+    }();
     return all;
 }
 

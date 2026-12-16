@@ -96,10 +96,11 @@ Settings and networks are saved in
   remove, sort, favourites, filter), each network's server, TLS, autojoin
   channels with keys, connect commands, identity and password, auto-connect
 - the chat in two layouts (Settings → Chat → Message layout, or View → Classic
-  Chat Layout): **Modern** groups messages under each sender (an avatar with
-  their initial in their colour, the nick, an op/voice badge, the time), shows
-  joins, parts and other events as quiet one-liners, days as a centred pill and
-  the marker as a NEW line; **Classic** keeps the IRC columns
+  Chat Layout): **Modern** is a stream: each sender's messages hang off a thin
+  rail in their colour under their nick (with op/voice/bot badges), every line
+  has its time at the right, joins, parts and other events are quiet lines
+  with a mark on the rail, days a centred label, the marker a NEW line; no
+  avatars. **Classic** keeps the IRC columns
 - **Settings** (Ctrl+,): three pages of cards (Appearance, Chat, Notifications)
   with switches, dropdowns and steppers, applied as you change them: the theme
   (previewed live as you move through the list; Esc puts it back) and dark
@@ -189,35 +190,32 @@ c.input(c.focused(), "/me waves", now);          // -> Send{"PRIVMSG #ircpp :\x0
 
 ## Themes
 
-The default look is **Frost**, on the *modern* engine: cool blue-greys with an
-ice-blue accent, and compact (smaller avatars, tighter message groups, rows,
-menus and controls). The engine draws rounded raised buttons, accent switches
-and check boxes, segmented tabs, floating menus with soft shadows, thin
-scrollbars and a tinted sidebar. Settings → Theme (or View → Theme) switches it at run time; `--theme ID`
+Every theme has the same layout: compact, square-cornered, the same rows,
+menus, controls and chat. Themes change colours only (the window's and the
+chat's), so switching never moves anything. The default is **Frost**: cool
+blue-greys with an ice-blue accent. Settings → Theme (or View → Theme)
+switches it at run time, previewing as you move through the list; `--theme ID`
 picks one from the command line (`--themes` lists the IDs); it's saved with the
 other settings.
 
-There are 25 of them, all with a light and a dark mode except the two that
-are dark by nature (Synthwave '84, Phosphor):
+There are 25, all with a light and a dark mode except the two that are dark by
+nature (Synthwave '84, Phosphor):
 
-- Frost (the default, compact) and Indigo (ircpp's first look, roomier).
-- GTK2 colour schemes on the Clearlooks engine: Clearlooks, Clearlooks Olive,
-  Human, Ambiance, Bluecurve, Raleigh.
-- Adwaita, the flatter GTK3 look.
-- Editor colour schemes, which also bring their own chat colours (Tomorrow and
-  Phosphor drawn by the Clearlooks engine, the rest by the modern one): Solarized,
+- Frost (the default) and Indigo (ircpp's first colours).
+- GTK-era colours: Clearlooks, Clearlooks Olive, Human, Ambiance, Bluecurve,
+  Raleigh, Adwaita.
+- Editor colour schemes, which also bring their own chat colours: Solarized,
   Gruvbox, Catppuccin, Tokyo Night, Nord, Dracula, One, Rosé Pine, Everforest,
   Kanagawa, GitHub, Ayu, Tomorrow, Monokai, Synthwave '84, Phosphor (green
   screen).
 
-A theme is split the way GTK2 split it. An *engine* is code that draws the
-controls (`ui/paint.hpp`: one arm per engine in each paint function); a *skin*
-is data (`ui/skin.hpp`): an engine, a light and a dark colour scheme, and a few
-metrics. A new colour scheme on an existing engine is one entry in `skins()`;
-every grey an engine uses is `shade(bg, k)`, so eight colours make a theme.
-An editor-style theme is a `Scheme` per mode, fourteen colours (backgrounds,
-text, eight hues, the accent); `chrome_of` and `palette_of` derive the window
-colours and the 42-colour chat palette from it.
+A theme is data (`ui/skin.hpp`): a light and a dark colour scheme. A new one is
+one entry in `skins()`; an editor-style theme is a `Scheme` per mode, fourteen
+colours (backgrounds, text, eight hues, the accent), and `chrome_of` and
+`palette_of` derive the window colours and the 42-colour chat palette from it.
+`unify()` gives every theme the same layout. The drawing code still has its
+older engines (`ui/paint.hpp`: Clearlooks's bevels, Adwaita's flat look), which
+no built-in theme uses now.
 
 ## Building
 

@@ -448,22 +448,22 @@ namespace detail {
 }
 }  // namespace detail
 
-/// The modern chat: messages grouped under their sender (an avatar with the
-/// nick's initial, the nick, the time), the rest of the group tucked under
-/// it; joins, parts and the like as quiet single lines; days as a centred
-/// pill. Same ids, selection and links as the classic layout.
+/// The modern chat, a stream: each sender's messages hang off a thin rail in
+/// their colour, their nick (and any role or bot badge) on top; every line
+/// carries its time at the right; joins, parts and the like are quiet lines
+/// with a mark on the rail; days a centred label. No avatars: the colour and
+/// the name say who. Same ids, selection and links as the classic layout.
 [[nodiscard]] inline Node modern_chat(const Ui& u, std::string_view id, const ChatState& s, float area_width) {
     const Look& L = u.L;
     const float space = u.cell();
     const float lh = u.chat_line();
-    const float av = L.compact() ? std::clamp(std::round(L.text_size * 2.0f), 24.0f, 36.0f)
-                                  : std::clamp(std::round(L.text_size * 2.6f), 28.0f, 44.0f);
-    const float gap_top = L.dense(12, 7);   // above a group
-    const float lead = L.dense(14, 12), col_gap = L.dense(12, 10);
-    const float text_x = lead + av + col_gap;
-    const float head_h = std::round(L.ui_size * 1.3f) + L.dense(4, 1);
+    const float gap_top = L.dense(10, 7);   // above a group
+    const float lead = 10, rail_w = 12, col_gap = 6;
+    const float text_x = lead + rail_w + col_gap;
+    const float head_h = std::round(L.ui_size * 1.25f) + L.dense(4, 2);
+    const float time_w = L.prefs.stamp ? std::ceil(u.advance("00:00", std::round(L.ui_size * 0.8f), false)) + 16 : 8.0f;
     const float area_w = (area_width > 0 ? area_width : u.c.size.x * 0.6f) - L.scrollbar_w() - 4;
-    const float right_w = std::max(area_w - text_x - 18.0f, 40.0f);
+    const float right_w = std::max(area_w - text_x - time_w, 40.0f);
     s.text_x = text_x;
     s.text_w = right_w;
     s.cell_w = space;
@@ -497,7 +497,7 @@ namespace detail {
                 if (cont) { s.body_dy[i] = 1 + reply_h; heights[i] = reply_h + lh * static_cast<float>(rows) + react_h + 2; }
                 else {
                     s.body_dy[i] = gap_top + head_h + reply_h;
-                    heights[i] = gap_top + std::max(head_h + reply_h + lh * static_cast<float>(rows) + react_h, av) + 2;
+                    heights[i] = gap_top + head_h + reply_h + lh * static_cast<float>(rows) + react_h + 2;
                 }
                 break;
             }
@@ -562,59 +562,46 @@ namespace detail {
                 layer.push_back(std::move(body));
                 body = (z(std::move(layer)) | width(right_w)).build();
             }
-            // the gutter: the margin, then the avatar column. A group's first message
-            // has the avatar; every other line its time there (and events a mark
-            // in the margin), so each line says when it was said
             std::string when = l.stamp;
             while (!when.empty() && when.back() == ' ') when.pop_back();
-            const auto time_cell = [&](Rgb ink) {
-                if (!L.prefs.stamp || when.empty()) return gap_box(av, lh);
-                return (h(text_owned(when) | font(std::round(L.ui_size * L.dense(0.74f, 0.7f))) | fg(ink)) | justify(Justify::end)
-                        | align(Align::center) | size(av, lh)).build();
-            };
-            Node mark = gap_box(lead, 1);
-            Node gutter = time_cell(ink0.fade(0.4f));
+            const bool is_msg = sh.kind == LineShape::message;
+            const bool head = is_msg && starts_group[i];
+            // the sender's colour: the rail, the nick
+            const Rgb ink = is_msg ? detail::left_ink(L, sp.left, sh.nick, L.pal[nick_color_index(sh.nick)]) : ink0;
             std::vector<Node> column;
-            if (sh.kind == LineShape::message && starts_group[i]) {
-                const Rgb ink = detail::left_ink(L, sp.left, sh.nick, L.pal[nick_color_index(sh.nick)]);
-                const Rgb on = luma(ink) > 0.6f ? hex(0x1a1a1a) : colors::white;
-                gutter = (h(text_owned(detail::initial_of(sh.nick)) | font(av * 0.42f) | bold | fg(on)) | center | size(av, av) | radius(L.r(999))
-                          | linear_gradient(lighten(ink, 0.08f), darken(ink, 0.08f))).build();
-                std::vector<Node> head;
-                head.push_back(Node(text_owned(sh.nick) | font(L.ui_size) | bold | fg(ink)));
-                if (sh.prefix != 0) {
-                    const std::string_view role = sh.prefix == '@' ? "op" : sh.prefix == '+' ? "voice" : sh.prefix == '%' ? "halfop"
-                                                : sh.prefix == '&' ? "admin" : "owner";
-                    head.push_back((h(text_owned(std::string{role}) | font(std::round(L.ui_size * 0.72f)) | bold | fg(ink))
-                                    | pad(0, 5) | height(15) | center | radius(L.r(4)) | bg(ink.fade(0.14f))).build());
-                }
-                if (l.bot)
-                    head.push_back((h(text<"bot"> | font(std::round(L.ui_size * 0.72f)) | bold | fg(L.ui.selected_bg))
-                                    | pad(0, 5) | height(15) | center | radius(L.r(4)) | bg(L.ui.selected_bg.fade(0.14f))).build());
-                if (L.prefs.stamp && !when.empty()) head.push_back(Node(text_owned(when) | font(small) | fg(ink0.fade(0.55f))));
-                column.push_back((h_list(std::move(head), 7) | align(Align::center) | height(head_h)).build());
-            } else if (sh.kind != LineShape::message) {
-                // events: joins, parts and actions get a small mark in the margin;
-                // server text (topics, a MOTD, notices) just its time
+            Node mark = gap_box(rail_w, 1);
+            if (head) {
+                std::vector<Node> hd;
+                hd.push_back(Node(text_owned(sh.nick) | font(L.ui_size) | bold | fg(ink)));
+                const auto badge = [&](std::string_view t, Rgb c) {
+                    return (h(text_owned(std::string{t}) | font(std::round(L.ui_size * 0.72f)) | bold | fg(c))
+                            | pad(0, 4) | height(14) | center | radius(L.r(3)) | bg(c.fade(0.14f))).build();
+                };
+                if (sh.prefix != 0)
+                    hd.push_back(badge(sh.prefix == '@' ? "op" : sh.prefix == '+' ? "voice" : sh.prefix == '%' ? "halfop"
+                                     : sh.prefix == '&' ? "admin" : "owner", ink));
+                if (l.bot) hd.push_back(badge("bot", L.ui.selected_bg));
+                column.push_back((h_list(std::move(hd), 6) | align(Align::center) | height(head_h)).build());
+            } else if (!is_msg) {
+                // events: joins, parts and actions get a mark on the rail; server text nothing
                 const bool join = sp.left.find("-->") != std::string::npos, part = sp.left.find("<--") != std::string::npos;
                 const bool act = sh.kind == LineShape::action;
                 if (join || part || act) {
                     const Rgb mark_ink = join ? L.pal[3] : part ? L.pal[4] : L.ui.selected_bg;
                     const char* glyph = join ? "\u2192" : part ? "\u2190" : "\u2731";
-                    mark = (h(text_owned(glyph) | font(std::round(L.ui_size * 0.85f)) | bold | fg(mark_ink)) | center | size(lead, lh)).build();
+                    mark = (h(text_owned(glyph) | font(std::round(L.ui_size * 0.8f)) | bold | fg(mark_ink)) | center | size(rail_w, lh)).build();
                 }
-                body = (node(std::move(body)) | opacity(act ? 1.0f : join || part ? 0.85f : 0.95f)).build();
+                body = (node(std::move(body)) | opacity(act ? 1.0f : join || part ? 0.8f : 0.92f)).build();
             }
             // a reply: the message it answers, quoted above (a click goes to it)
-            const bool is_msg = sh.kind == LineShape::message;
             if (is_msg && !l.reply_nick.empty()) {
                 const bool hot = u.hov(std::string{id} + "-reply", i);
-                Node q = (h(box() | size(2, lh - 6) | radius(L.r(1)) | bg(L.ui.selected_bg.fade(0.7f)),
-                            text<"\u21aa"> | font(small) | fg(ink0.fade(0.5f)),
+                Node q = (h(text<"\u21aa"> | font(small) | fg(ink0.fade(0.5f)),
                             text_owned(l.reply_nick) | font(small) | bold | fg(L.pal[nick_color_index(l.reply_nick)]),
                             text_owned(l.reply_text.empty() ? std::string{"(a message no longer here)"} : l.reply_text)
-                                | font(small) | fg(ink0.fade(hot ? 0.8f : 0.6f)) | ellipsis | grow(1, 1) | min_size(0, 0))
-                          | gap(6) | align(Align::center) | height(lh) | width(right_w) | margin(0, 0, 2, 0)).build();
+                                | font(small) | fg(ink0.fade(hot ? 0.8f : 0.55f)) | ellipsis | grow(1, 1) | min_size(0, 0))
+                          | gap(6) | align(Align::center) | height(lh) | width(right_w) | margin(0, 0, 2, 0)
+                          | bg(hot ? ink0.fade(0.04f) : L.pal.bg().fade(0.0f))).build();
                 q.style().id = node_id(std::string{id} + "-reply", i);
                 q.style().cursor = CursorShape::pointer;
                 column.push_back(std::move(q));
@@ -629,24 +616,32 @@ namespace detail {
                     const bool hot = u.hov(std::string{id} + "-react", k);
                     Node c = (h(text_owned(r.emoji) | font(L.ui_size), text_owned(std::to_string(r.count)) | font(small) | bold
                                                                      | fg(r.mine ? L.ui.selected_bg : ink0.fade(0.7f)))
-                              | gap(5) | align(Align::center) | pad(0, 9) | height(24) | radius(L.r(999))
+                              | gap(5) | align(Align::center) | pad(0, 8) | height(22) | radius(L.r(999))
                               | bg(r.mine ? L.ui.selected_bg.fade(hot ? 0.24f : 0.16f) : ink0.fade(hot ? 0.12f : 0.07f))
                               | border(1, r.mine ? L.ui.selected_bg.fade(0.6f) : ink0.fade(0.08f))).build();
                     c.style().id = node_id(std::string{id} + "-react", k);
                     c.style().cursor = CursorShape::pointer;
                     chips.push_back(std::move(c));
                 }
-                column.push_back((h_list(std::move(chips), 6) | align(Align::center) | margin(4, 0, 2, 0)).build());
+                column.push_back((h_list(std::move(chips), 6) | align(Align::center) | margin(4, 0, 4, 0)).build());
             }
             Node col = (v_list(std::move(column)) | align(Align::start)).build();
             const float reply_h = is_msg && !l.reply_nick.empty() ? lh + 2 : 0.0f;
-            const float top = is_msg && starts_group[i] ? gap_top : is_msg ? 1.0f : s.body_dy[i];
+            const float top = head ? gap_top : is_msg ? 1.0f : s.body_dy[i];
             col.style().layout.margin.top = top;
-            // the time beside the text, not beside the quote
-            const float gut_top = is_msg && starts_group[i] ? gap_top : top + reply_h;
-            Node gut = (h(node(std::move(mark)), node(std::move(gutter))) | align(Align::start) | width(lead + av) | margin(gut_top, 0, 0, 0)).build();
-            row = (h(node(std::move(gut)), node(std::move(col)))
-                   | gap(col_gap) | align(Align::start) | height(own_h) | fill_width()
+            // the rail: a group's messages hang off one line in the sender's colour
+            const float rail_top = head ? gap_top : 0.0f;   // continuous down a group
+            Node rail = is_msg ? (h(box() | width(3) | fill_height() | radius(L.r(2)) | bg(ink.fade(l.mine ? 0.9f : 0.65f))) | width(rail_w)
+                                    | height(own_h - rail_top) | margin(rail_top, 0, 0, 0)).build()
+                               : (v(node(std::move(mark))) | width(rail_w) | margin(top, 0, 0, 0)).build();
+            // the time, at the right, level with the line's first row of text (the nick, on a group's first)
+            const float time_top = head ? gap_top + (head_h - lh) / 2 : top + reply_h;
+            Node t = L.prefs.stamp && !when.empty()
+                ? (h(text_owned(when) | font(std::round(L.ui_size * 0.8f)) | fg(ink0.fade(0.42f))) | justify(Justify::end) | align(Align::center)
+                   | size(time_w - 8, lh) | margin(time_top, 8, 0, 0)).build()
+                : gap_box(time_w, 1);
+            row = (h(node(std::move(rail)), node(std::move(col)) | grow(1, 1) | min_size(0, 0), node(std::move(t)))
+                   | gap(col_gap) | align(Align::start) | pad(0, 0, 0, lead) | height(own_h) | fill_width()
                    | bg(l.selected ? L.pal.mark_bg() : L.pal.bg().fade(0.0f))).build();
         }
         rows.push_back(std::move(row));

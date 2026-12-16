@@ -26,6 +26,15 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(IRCPP_TLS "TLS connections (needs OpenSSL)" ON)
+option(IRCPP_PCH "precompile mayag's headers (most of every build is parsing them)" ON)
+
+# ccache, when it's installed: a rebuild after a branch switch or a clean is
+# a cache hit. The sloppiness lets it cache translation units that use a PCH.
+find_program(IRCPP_CCACHE ccache)
+if(IRCPP_CCACHE AND NOT CMAKE_CXX_COMPILER_LAUNCHER)
+  set(CMAKE_CXX_COMPILER_LAUNCHER
+      "${CMAKE_COMMAND};-E;env;CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime;${IRCPP_CCACHE}")
+endif()
 
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mayag/CMakeLists.txt")
   message(FATAL_ERROR "mayag is missing: run `git submodule update --init --recursive`")
@@ -94,6 +103,14 @@ target_compile_options(ircpp-core-tests PRIVATE ${ircpp_warnings})
 
 add_executable(ircpp-tests tests/tests.cpp)
 target_link_libraries(ircpp-tests PRIVATE ircpp::ui)
+
+# Every program includes all of mayag; parse it once per program.
+if(IRCPP_PCH)
+  foreach(t ircpp ircpp-gallery)
+    target_precompile_headers(${t} PRIVATE <mayag/mayag.hpp> <mayag/backend/tiled.hpp> <string> <vector> <format>)
+  endforeach()
+  target_precompile_headers(ircpp-tests PRIVATE <mayag/mayag.hpp> <string> <vector> <format>)
+endif()
 
 enable_testing()
 add_test(NAME core COMMAND ircpp-core-tests)

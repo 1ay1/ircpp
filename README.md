@@ -120,6 +120,10 @@ cmake --build build
 ctest --test-dir build      # protocol + client checks, widget checks, both programs' self-checks
 ```
 
+Rebuilds are quick: mayag's headers are precompiled once per program
+(`IRCPP_PCH`, on by default), so editing ircpp recompiles only ircpp, and
+[ccache](https://ccache.dev) is used automatically when it's installed.
+
 ## The gallery
 
 ```sh

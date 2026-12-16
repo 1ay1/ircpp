@@ -42,6 +42,8 @@ struct ListState {
     /// a cell being edited in place: an entry instead of its text
     int edit_row = -1, edit_col = -1;
     std::string edit_text{};
+    int edit_caret = -1, edit_anchor = -1;   ///< the cell entry's caret and selection anchor
+    std::vector<float>* edit_xs = nullptr;    ///< written: the cell entry's caret positions (EntryOpts::xs)
 };
 
 /// Rows: id_of(id, i); header buttons: id_of(id_head, column).
@@ -99,7 +101,10 @@ struct ListState {
             const std::string v = c < s.rows[r].size() ? s.rows[r][c] : std::string{};
             if (cols[c].toggle) cells.push_back(cell(c, h(node(check_box(u, v == "1", false, true, false))).build()));
             else if (static_cast<int>(r) == s.edit_row && static_cast<int>(c) == s.edit_col) {
-                Node e = entry(u, std::string{id} + "-edit", s.edit_text, {.focused = true});
+                Node e = entry(u, std::string{id} + "-edit", s.edit_text,
+                               {.focused = true, .caret = s.edit_caret, .sel_from = s.edit_anchor,
+                                .sel_to = s.edit_anchor >= 0 ? (s.edit_caret < 0 ? static_cast<int>(s.edit_text.size()) : s.edit_caret) : -1,
+                                .xs = s.edit_xs});
                 e.style().layout.min_height = px(row_h - 2);
                 Node holder = (node(std::move(e)) | height(row_h) | pad(1, 0) | align(Align::stretch)).build();
                 if (cols[c].expand) { holder.style().layout.grow = 1; holder.style().layout.shrink = 1; holder.style().layout.min_width = px(w[c]); }

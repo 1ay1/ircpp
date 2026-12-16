@@ -221,7 +221,7 @@ struct NickInfo {
                  box() | size(w, 3) | bg(is_open ? k.selected_bg : hov && open >= 0 ? k.borders : k.bg.fade(0.0f))
                        | absolute(0, hh - 3))).build();
         t.style().id = node_id(id, i);
-        t.style().cursor = CursorShape::pointer;
+        t.style().cursor = CursorShape::arrow;
         items.push_back(std::move(t));
     }
     return paint::menubar(u.L, (h_list(std::move(items)) | fill_width()).build());

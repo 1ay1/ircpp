@@ -82,7 +82,7 @@ struct ButtonOpts {
     Node face = button_face(u, (h_list(std::move(kids), 4) | align(Align::center)).build(), hov, down || o.checked, o);
     if (o.sensitive) {
         face.style().id = id64;
-        face.style().cursor = CursorShape::pointer;
+        face.style().cursor = CursorShape::arrow;
     }
     return face;
 }
@@ -126,6 +126,10 @@ struct EntryOpts {
     int   sel_to    = -1;
     float shift     = 0;       ///< the text scrolled this far left, so the caret stays in view
     bool  caret_on  = true;    ///< the blinking caret's phase
+    /// where the caret goes at each byte of the value, from the text's left
+    /// edge, written as the entry is laid out (so a press can be turned into
+    /// a caret position); must live in the model
+    std::vector<float>* xs = nullptr;
     /// misspelled words [from, to) in bytes: COL_SPELL's wavy underline
     std::vector<std::pair<int, int>> misspelled{};
 };
@@ -152,6 +156,18 @@ namespace detail {
 
     std::string shown = o.password ? std::string(static_cast<std::size_t>(utf8_len(value)), '*')
                                    : std::string{value};
+    if (o.xs != nullptr) {
+        auto& xs = *o.xs;
+        xs.assign(value.size() + 1, 0.0f);
+        int chars = 0;
+        for (std::size_t b = 1; b <= value.size(); ++b) {
+            const bool boundary = b == value.size() || (static_cast<unsigned char>(value[b]) & 0xC0) != 0x80;
+            if (!boundary) { xs[b] = xs[b - 1]; continue; }
+            ++chars;
+            xs[b] = o.password ? u.advance(std::string(static_cast<std::size_t>(chars), '*'), fs, false)
+                               : u.advance(value.substr(0, b), fs, false);
+        }
+    }
     std::vector<Node> kids;
     if (shown.empty() && !o.placeholder.empty() && !focus) {
         kids.push_back((text_owned(o.placeholder) | font(fs) | fg(L.ui.dim)).build());
@@ -196,12 +212,11 @@ namespace detail {
     row.push_back((h(node(std::move(line))) | align(Align::center) | grow() | min_size(0, 0) | clip).build());
     if (o.error) row.push_back(error_icon(14));
     Node n = (h_list(std::move(row), 4) | align(Align::center) | pad(0, 5)
-              | min_size(0, is_input ? 24.0f : L.skin->control_h - (L.gtk2() ? 0.0f : 1.0f))
-              | cursor(CursorShape::text)).build();
+              | min_size(0, is_input ? 24.0f : L.skin->control_h - (L.gtk2() ? 0.0f : 1.0f))).build();
     Node e = paint::field(L, std::move(n), bgc, focus && !is_input, o.sensitive, is_input);
     if (o.width > 0) e.style().layout.width = px(o.width);
     else { e.style().layout.grow = 1.0f; e.style().layout.shrink = 1.0f; }
-    if (o.sensitive) e.style().id = id64;
+    if (o.sensitive) { e.style().id = id64; e.style().cursor = CursorShape::text; }   // a disabled entry keeps the arrow
     return e;
 }
 
@@ -219,7 +234,7 @@ namespace detail {
     kids.push_back(check_box(u, on, hov, sensitive, radio));
     if (!caption.empty()) kids.push_back(Node(label_c(u, caption, sensitive ? u.L.ui.fg : u.L.ui.dim)));
     Node n = (h_list(std::move(kids), 7) | align(Align::center) | pad(2, 0)).build();
-    if (sensitive) { n.style().id = id64; n.style().cursor = CursorShape::pointer; }
+    if (sensitive) { n.style().id = id64; n.style().cursor = CursorShape::arrow; }
     return n;
 }
 [[nodiscard]] inline Node radio(const Ui& u, std::string_view id, bool on, std::string_view caption,
@@ -286,7 +301,7 @@ namespace detail {
     ButtonOpts o{.sensitive = sensitive, .pad_x = 6};
     Node b = button_face(u, std::move(content), hov, sensitive && u.pressed(id64), o);
     if (width_px > 0) b.style().layout.width = px(width_px);
-    if (sensitive) { b.style().id = id64; b.style().cursor = CursorShape::pointer; }
+    if (sensitive) { b.style().id = id64; b.style().cursor = CursorShape::arrow; }
     return b;
 }
 
@@ -338,7 +353,7 @@ namespace detail {
         Node cell = bottom ? column(rule_under(on ? L.ui.bg : rule), std::move(face))
                            : column(std::move(face), rule_under(on ? L.ui.bg : rule));
         cell.style().id = node_id(id, i);
-        cell.style().cursor = CursorShape::pointer;
+        cell.style().cursor = CursorShape::arrow;
         row.push_back(std::move(cell));
     }
     Node rest = (box() | height(tab_h)).build();
@@ -363,7 +378,7 @@ namespace detail {
         else        { col.push_back((node(std::move(lbl)) | pad(4, 12)).build()); col.push_back(std::move(bar)); }
         Node t = (v_list(std::move(col)) | align(Align::stretch)).build();
         t.style().id = node_id(id, i);
-        t.style().cursor = CursorShape::pointer;
+        t.style().cursor = CursorShape::arrow;
         row.push_back(std::move(t));
     }
     std::vector<Node> wrap;

@@ -252,17 +252,35 @@ namespace detail {
     };
     std::vector<Node> panes;
     const float handle_w = u.L.gtk2() ? 6.0f : 1.0f;
-    float chat_w = u.c.size.x;
-    if (!left.empty()) {
-        panes.push_back(side(std::move(left), p.pane_left));
-        panes.push_back(detail::pane_handle_v(u, 0));
-        chat_w -= p.pane_left + handle_w;
+    // Responsive: the panes keep their dragged widths while the chat has
+    // room; in a narrow window they give way (down to a floor) so the chat
+    // never drops below ~45% of the width, and below 420px the right pane
+    // folds away entirely.
+    const float win_w = u.c.size.x;
+    if (win_w > 0 && win_w < 420 && !right.empty() && !left.empty()) right.clear();
+    float left_w = left.empty() ? 0.0f : p.pane_left;
+    float right_w = right.empty() ? 0.0f : std::max(p.pane_right, 80.0f);
+    const float handles = (left.empty() ? 0.0f : handle_w) + (right.empty() ? 0.0f : handle_w);
+    if (win_w > 0) {
+        const float min_chat = std::max(win_w * 0.45f, 200.0f);
+        const float room = std::max(win_w - handles - min_chat, 0.0f);
+        if (left_w + right_w > room && left_w + right_w > 0) {
+            const float k = room / (left_w + right_w);
+            if (!left.empty()) left_w = std::max(std::floor(left_w * k), 60.0f);
+            if (!right.empty()) right_w = std::max(std::floor(right_w * k), 80.0f);
+        }
     }
-    if (!right.empty()) chat_w -= std::max(p.pane_right, 80.0f) + handle_w;
+    float chat_w = win_w;
+    if (!left.empty()) {
+        panes.push_back(side(std::move(left), left_w));
+        panes.push_back(detail::pane_handle_v(u, 0));
+        chat_w -= left_w + handle_w;
+    }
+    if (!right.empty()) chat_w -= right_w + handle_w;
     panes.push_back((node(chat_column(u, s, chat_w)) | grow(1, 1) | min_size(0, 0)).build());
     if (!right.empty()) {
         panes.push_back(detail::pane_handle_v(u, 1));
-        panes.push_back(side(std::move(right), std::max(p.pane_right, 80.0f)));
+        panes.push_back(side(std::move(right), right_w));
     }
     Node body = (h_list(std::move(panes)) | grow(1, 1) | min_size(0, 0) | fill_width()).build();
 

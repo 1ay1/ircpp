@@ -22,6 +22,7 @@
 #include "listview.hpp"
 #include "menu.hpp"
 
+#include <array>
 #include <string>
 #include <vector>
 
@@ -30,7 +31,7 @@ namespace ircpp::ui {
 /// The default size of each window.
 [[nodiscard]] inline Vec2 window_size(std::string_view which) {
     if (which == "main") return {640, 400};
-    if (which == "network-list") return {400, 560};
+    if (which == "network-list") return {340, 500};
     if (which == "network-edit") return {440, 600};
     if (which == "preferences") return {740, 600};
     if (which == "channel-list") return {640, 480};
@@ -48,6 +49,15 @@ namespace ircpp::ui {
     if (which == "keys") return {600, 360};
     if (which == "bouncer") return {560, 420};
     return {500, 360};
+}
+
+/// The smallest each window may be resized to: where its content still fits
+/// without anything overlapping or being cut off.
+[[nodiscard]] inline Vec2 window_min_size(std::string_view which) {
+    if (which == "main") return {360, 240};
+    if (which == "network-list") return {320, 490};
+    if (which == "network-edit") return {400, 600};
+    return {240, 160};
 }
 
 // ── Dialog grid ─────────────────────────────────────────────────────────
@@ -96,11 +106,26 @@ struct NetworkListState {
     int focus = -1;               ///< the entry with the caret: 0-3 user fields, 4 the filter (-1 none)
     int edit_row = -1;            ///< a network being renamed in place
     std::string edit_text;
+    int caret = -1, anchor = -1;  ///< the focused entry's caret and selection anchor (bytes; -1: end / none)
+    /// written by the view: caret positions of the entries 0-4 and the rename cell
+    mutable std::array<std::vector<float>, 6> xs{};
 };
+
+namespace detail {
+/// EntryOpts for a dialog entry that may have the caret.
+[[nodiscard]] inline EntryOpts field_opts(bool focused, int caret, int anchor, std::string_view value,
+                                          std::vector<float>* xs = nullptr) {
+    EntryOpts o{.focused = focused, .xs = xs};
+    if (!focused) return o;
+    o.caret = caret;
+    if (anchor >= 0) { o.sel_from = anchor; o.sel_to = caret < 0 ? static_cast<int>(value.size()) : caret; }
+    return o;
+}
+}  // namespace detail
 
 [[nodiscard]] inline Node network_list(const Ui& u, const NetworkListState& s) {
     const auto row = [&](std::string_view lbl, std::string_view value, std::size_t i) {
-        return form_row(u, lbl, entry(u, "nl-user", value, {.focused = s.focus == static_cast<int>(i)}, i));
+        return form_row(u, lbl, entry(u, "nl-user", value, detail::field_opts(s.focus == static_cast<int>(i), s.caret, s.anchor, value, &s.xs[i]), i));
     };
     ListState ls;
     for (const auto& n : s.networks) ls.rows.push_back({n});
@@ -111,28 +136,42 @@ struct NetworkListState {
     ls.edit_row = s.edit_row;
     ls.edit_col = s.edit_row >= 0 ? 0 : -1;
     ls.edit_text = s.edit_text;
+    ls.edit_caret = s.caret;
+    ls.edit_anchor = s.anchor;
+    ls.edit_xs = &s.xs[5];
     Node list = list_view(u, "nl-net", "nl-head", {{"Network", 0, true}}, ls);
     const auto side_btn = [&](std::string_view l, std::size_t i) {
         return button(u, "nl-btn", l, {.min_width = form::button_w}, i);
     };
+    // a compact column: the list beside it sets the window's height
+    constexpr float side_gap = 4;
     Node buttons = (v(node(side_btn("_Add", 0)), node(side_btn("_Remove", 1)), node(side_btn("_Edit\u2026", 2)),
-                      node(side_btn("_Sort", 3)), node(side_btn("_Favor", 4)), node(side_btn("_Bouncer\u2026", 5)))
-                    | gap(form::row_gap)).build();
-    return (v(heading(u, "User Information"), form::space(form::under_heading),
+                      node(side_btn("_Sort", 3)), node(side_btn("_Favor", 4)))
+                    | gap(side_gap)).build();
+    const float buttons_h = 5 * u.L.skin->control_h + 4 * side_gap;
+    constexpr float under = 6, section = 12;
+    return (v(heading(u, "User Information"), form::space(under),
               v(node(row("_Nick name:", s.nick1, 0)), node(row("Second choice:", s.nick2, 1)),
                 node(row("Third choice:", s.nick3, 2)), node(row("_User name:", s.user, 3))) | gap(form::row_gap),
-              form::space(form::section_gap),
-              heading(u, "Networks"), form::space(form::under_heading),
-              node(entry(u, "nl-find", s.filter, {.placeholder = "Find a network", .focused = s.focus == 4})),
+              form::space(section),
+              heading(u, "Networks"), form::space(under),
+              node(entry(u, "nl-find", s.filter, [&] {
+                  EntryOpts o = detail::field_opts(s.focus == 4, s.caret, s.anchor, s.filter, &s.xs[4]);
+                  o.placeholder = "Find a network";
+                  return o;
+              }())),
               form::space(form::row_gap),
-              h(node(list) | grow(1, 1) | min_size(0, form::buttons_h(u, 6)), node(std::move(buttons)))
-                  | gap(form::column_gap) | grow(1, 1),   // never shorter than its buttons
-              form::space(form::row_gap + 2),
+              h(node(list) | grow(1, 1) | min_size(0, buttons_h), node(std::move(buttons)))
+                  | gap(form::column_gap) | grow(1, 1) | min_size(0, buttons_h),   // never shorter than its buttons
+              form::space(form::row_gap),
               node(check(u, "nl-fav", s.favourites_only, "Show favorites only")),
               node(check(u, "nl-skip", s.skip, "Skip network list on startup")),
-              node(form::actions(u, h(spacer(), node(button(u, "nl-close", "_Close", {.min_width = form::button_w})),
-                                      node(button(u, "nl-connect", "C_onnect", {.is_default = true, .min_width = form::button_w})))
-                                    | gap(form::column_gap))))
+              form::space(10),
+              // the action area: a secondary button on the left, as GTK lays them out
+              h(node(button(u, "nl-btn", "_Bouncer\u2026", {}, 5)), spacer(),
+                node(button(u, "nl-close", "_Close", {.min_width = form::button_w})),
+                node(button(u, "nl-connect", "C_onnect", {.is_default = true, .min_width = form::button_w})))
+                  | gap(form::column_gap))
             | pad(form::edge) | fill_both() | bg(u.L.ui.bg)).build();
 }
 
@@ -153,6 +192,9 @@ struct NetworkEditState {
     int selected = 0;             ///< the row selected in the page's list
     int edit_row = -1, edit_col = -1;   ///< a list cell being edited in place
     std::string edit_text;
+    int caret = -1, anchor = -1;  ///< the focused entry's caret and selection anchor
+    /// written by the view: caret positions of ne-entry 0-4 and the list cell
+    mutable std::array<std::vector<float>, 6> xs{};
 };
 
 [[nodiscard]] inline Node network_edit(const Ui& u, const NetworkEditState& s) {
@@ -165,6 +207,9 @@ struct NetworkEditState {
     ls.edit_row = s.edit_row;
     ls.edit_col = s.edit_col;
     ls.edit_text = s.edit_text;
+    ls.edit_caret = s.caret;
+    ls.edit_anchor = s.anchor;
+    ls.edit_xs = &s.xs[5];
     Node tabs = notebook_tabs(u, "ne-tab", {"Servers", "Autojoin channels", "Connect commands"},
                               static_cast<std::size_t>(s.tab));
     Node side = (v(node(button(u, "ne-btn", "_Add", {.min_width = form::button_w}, 0)),
@@ -173,7 +218,11 @@ struct NetworkEditState {
                  | gap(form::row_gap)).build();
     const bool g = s.global_info;
     const auto field = [&](std::string_view lbl, std::string_view value, std::size_t i, bool sens, bool pw = false) {
-        return form_row(u, lbl, entry(u, "ne-entry", value, {.focused = s.focus == static_cast<int>(i), .sensitive = sens, .password = pw}, i), sens);
+        EntryOpts o = detail::field_opts(s.focus == static_cast<int>(i), s.caret, s.anchor, value, &s.xs[i]);
+        o.sensitive = sens;
+        o.password = pw;
+        if (pw) { o.sel_from = o.sel_to = -1; }
+        return form_row(u, lbl, entry(u, "ne-entry", value, o, i), sens);
     };
     const auto picker = [&](std::string_view lbl, std::string_view id, std::string_view value) {
         return form_row(u, lbl, combo(u, id, value));
@@ -181,7 +230,7 @@ struct NetworkEditState {
     const auto chk = [&](std::string_view l, bool on, std::size_t i) { return check(u, "ne-check", on, l, true, i); };
     return (v(node(std::move(tabs)), form::space(form::column_gap),
               h(node(list_view(u, "ne-list", "ne-head", cols, ls)) | grow(1, 1) | min_size(0, form::buttons_h(u, 3)), node(std::move(side)))
-                  | gap(form::column_gap) | grow(1, 1),   // never shorter than its buttons
+                  | gap(form::column_gap) | grow(1, 1) | min_size(0, form::buttons_h(u, 3)),   // never shorter than its buttons
               form::space(form::section_gap - 4),
               v(node(chk("Connect to selected server only", s.selected_only, 0)),
                 node(chk("Connect to this network automatically", s.autoconnect, 1)),

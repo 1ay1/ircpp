@@ -87,7 +87,7 @@ struct InputState {
         Node face = button_face(u, Node(label_c(u, s.nick, s.away ? L.pal[COL_AWAY] : L.ui.fg)), u.hov(id_nick), u.prs(id_nick),
                                 {.pad_x = 4, .pad_y = 1, .min_height = 20});
         face.style().id = node_id(id_nick);
-        face.style().cursor = CursorShape::pointer;
+        face.style().cursor = CursorShape::arrow;
         row.push_back(std::move(face));
         used += std::ceil(u.advance(s.nick, L.ui_size, false)) + 8 + 3;
     }

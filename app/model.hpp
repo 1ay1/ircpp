@@ -90,6 +90,8 @@ struct LinkHover  { int line; };                    ///< -1: off every link
 struct OpenLink   { int k; };                       ///< ChatState::urls[k]
 struct LinkMenu   { int k; Vec2 at; };
 struct InputMenu  { Vec2 at; };
+struct FieldPress { Field field; float x; int count; bool extend; };   ///< a press in a dialog entry
+struct FieldDrag  { float x; };
 struct WindowFocus{ bool focused; };
 }  // namespace msg
 
@@ -100,7 +102,8 @@ using Msg = std::variant<msg::Net, msg::Second, msg::FocusRow, msg::FoldRow, msg
                          msg::FocusField, msg::NetPick, msg::NetButton, msg::NetCheck, msg::NetConnect, msg::NetClose,
                          msg::EditTab, msg::EditRow, msg::EditButton, msg::EditCheck, msg::EditClose, msg::Hover,
                          msg::Unhover, msg::BarPress, msg::BarDrag, msg::InputPress, msg::InputDrag, msg::Blink,
-                         msg::LinkHover, msg::OpenLink, msg::LinkMenu, msg::InputMenu, msg::WindowFocus, msg::ScrollTree>;
+                         msg::LinkHover, msg::OpenLink, msg::LinkMenu, msg::InputMenu, msg::WindowFocus, msg::ScrollTree,
+                         msg::FieldPress, msg::FieldDrag>;
 
 // ── the model ───────────────────────────────────────────────────────────
 
@@ -159,6 +162,8 @@ struct Model {
     std::optional<std::size_t> editing;        ///< the network Edit Network shows
     NetworkEditState           netedit;
     Field                      field = Field::none;
+    int                        field_caret = -1;    ///< the focused field's caret (bytes; -1: the end)
+    int                        field_anchor = -1;   ///< its selection's other end (-1: none)
 };
 
 }  // namespace ircpp::app

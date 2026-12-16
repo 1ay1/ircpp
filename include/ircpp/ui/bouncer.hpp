@@ -30,7 +30,7 @@ namespace ircpp::ui {
                       | absolute(on ? 22.0f : 2.0f, 2))
               | size(46, 26)).build();
     n.style().id = id64;
-    n.style().cursor = CursorShape::pointer;
+    n.style().cursor = CursorShape::arrow;
     return n;
 }
 
@@ -103,7 +103,7 @@ struct BouncerWizardState {
                   | linear_gradient(mix(k.bg, colors::white, down ? 0.0f : hov ? 0.5f : 0.35f),
                                     mix(k.bg, colors::black, down ? 0.08f : 0.03f))).build();
         b.style().id = id64;
-        b.style().cursor = CursorShape::pointer;
+        b.style().cursor = CursorShape::arrow;
         return b;
     };
     bool next_shown = true, next_sens = true;

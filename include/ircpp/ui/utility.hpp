@@ -340,7 +340,7 @@ namespace detail {
                       | bg(down ? k.fg.fade(0.16f) : hov ? k.fg.fade(0.08f) : k.bg.fade(0.0f))).build();
             if (ch != " ") {
                 b.style().id = node_id("chart", idx);
-                b.style().cursor = CursorShape::pointer;
+                b.style().cursor = CursorShape::arrow;
                 if (hov) {
                     char buf[16];
                     std::snprintf(buf, sizeof buf, " U+%04X", static_cast<unsigned>(cp));

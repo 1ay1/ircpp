@@ -7,6 +7,8 @@
 
 #include "model.hpp"
 
+#include <ircpp/ui/input_edit.hpp>
+
 #include <algorithm>
 #include <charconv>
 #include <cctype>
@@ -97,6 +99,8 @@ inline void refresh_list(Model& m) {
     if (m.field != Field::rename) nl.edit_row = -1;
     nl.focus = m.field == Field::nick1 ? 0 : m.field == Field::nick2 ? 1 : m.field == Field::nick3 ? 2
              : m.field == Field::user ? 3 : m.field == Field::find ? 4 : -1;
+    nl.caret = m.field_caret;
+    nl.anchor = m.field_anchor;
 }
 
 // ── Edit Network ────────────────────────────────────────────────────────
@@ -140,6 +144,8 @@ inline void refresh_editor(Model& m) {
     e.login = n.sasl_password.empty() && !n.password.empty() ? "Server password (/PASS password)" : "SASL (username + password)";
     e.focus = m.field == Field::ne_nick ? 0 : m.field == Field::ne_nick2 ? 1 : m.field == Field::ne_real ? 2
             : m.field == Field::ne_user ? 3 : m.field == Field::ne_password ? 4 : -1;
+    e.caret = m.field_caret;
+    e.anchor = m.field_anchor;
     if (m.field != Field::ne_cell) { e.edit_row = -1; e.edit_col = -1; }
     const int rows = e.tab == 0 ? 1 : e.tab == 1 ? static_cast<int>(e.autojoin.size()) : static_cast<int>(e.commands.size());
     e.selected = std::clamp(e.selected, 0, std::max(rows - 1, 0));
@@ -163,6 +169,8 @@ inline void edit_cell(Model& m, int row, int col) {
     else if (e.tab == 1) e.edit_text = row < static_cast<int>(e.autojoin.size()) ? e.autojoin[static_cast<std::size_t>(row)][static_cast<std::size_t>(col)] : "";
     else e.edit_text = row < static_cast<int>(n.commands.size()) ? n.commands[static_cast<std::size_t>(row)] : "";
     m.field = Field::ne_cell;
+    m.field_anchor = e.edit_text.empty() ? -1 : 0;   // the whole cell, ready to be typed over
+    m.field_caret = -1;
 }
 
 /// Enter in a cell: write it back.
@@ -222,16 +230,65 @@ inline void commit_cell(Model& m) {
     return nullptr;
 }
 
-inline void type(Model& m, std::string_view s) {
-    if (std::string* t = text_of(m, m.field)) *t += s;
+/// The text a field edits, without side effects (for reading).
+[[nodiscard]] inline std::string field_text(const Model& m, Field f) {
+    const core::NetworkConfig* n = m.editing && *m.editing < m.networks.size() ? &m.networks[*m.editing] : nullptr;
+    const bool global = n != nullptr && n->use_global_identity;
+    switch (f) {
+        case Field::nick1:  return m.user.nick1;
+        case Field::nick2:  return m.user.nick2;
+        case Field::nick3:  return m.user.nick3;
+        case Field::user:   return m.user.user;
+        case Field::find:   return m.netlist.filter;
+        case Field::rename: return m.netlist.edit_text;
+        case Field::ne_nick:  return n == nullptr ? "" : global ? m.user.nick1 : n->nick;
+        case Field::ne_nick2: return n == nullptr ? "" : global ? m.user.nick2 : n->nick2;
+        case Field::ne_real:  return n == nullptr ? "" : global ? m.user.realname : n->realname;
+        case Field::ne_user:  return n == nullptr ? "" : global ? m.user.user : n->user;
+        case Field::ne_password:
+            return n == nullptr ? "" : m.netedit.login.starts_with("Server") ? n->password : n->sasl_password;
+        case Field::ne_cell: return m.netedit.edit_text;
+        case Field::none:    return {};
+    }
+    return {};
 }
 
-inline void backspace(Model& m) {
-    std::string* t = text_of(m, m.field);
-    if (t == nullptr || t->empty()) return;
-    std::size_t at = t->size() - 1;
-    while (at > 0 && (static_cast<unsigned char>((*t)[at]) & 0xC0) == 0x80) --at;   // a whole character
-    t->erase(at);
+/// Give a field the caret. Moving in by Tab selects all of it, as GTK does;
+/// a click puts the caret at the end.
+inline void focus_field(Model& m, Field f, bool select_all) {
+    m.field = f;
+    m.field_caret = -1;
+    m.field_anchor = select_all && !field_text(m, f).empty() ? 0 : -1;
+}
+
+/// Edit the focused field as an input box: the edit gets the field's text
+/// with its caret and selection, and whatever it changes is written back.
+/// `writes`: the edit may change the text (a caret move doesn't, so it
+/// never turns a network's "use global identity" off).
+template <class F>
+bool edit_field(Model& m, bool writes, F&& f) {
+    if (m.field == Field::none) return false;
+    ui::InputState in;
+    in.text = field_text(m, m.field);
+    in.caret = m.field_caret;
+    in.sel_anchor = m.field_anchor;
+    std::forward<F>(f)(in);
+    if (writes && in.text != field_text(m, m.field)) {
+        std::string* t = text_of(m, m.field);
+        if (t == nullptr) return false;
+        *t = in.text;
+    }
+    m.field_caret = in.caret;
+    m.field_anchor = in.has_selection() ? in.sel_anchor : -1;
+    return true;
+}
+
+inline void type(Model& m, std::string_view s) {
+    (void)edit_field(m, true, [&](ui::InputState& in) { ui::edit::insert(in, s); });
+}
+
+inline void backspace(Model& m, bool word = false) {
+    (void)edit_field(m, true, [&](ui::InputState& in) { ui::edit::backspace(in, word); });
 }
 
 }  // namespace ircpp::app::networks

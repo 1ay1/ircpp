@@ -123,15 +123,18 @@ struct ClientApp {
     static std::vector<WindowSpec> windows(const Model& m) {
         std::vector<WindowSpec> out;
         if (m.netlist_open)
-            out.push_back({.id = network_list_window, .title = "Network List - ircpp", .size = window_size("network-list")});
+            out.push_back({.id = network_list_window, .title = "Network List - ircpp", .size = window_size("network-list"),
+                           .min_size = window_min_size("network-list")});
         if (m.editing)
             out.push_back({.id = network_edit_window, .title = std::format("Edit {} - ircpp", m.netedit.name),
-                           .size = window_size("network-edit")});
+                           .size = window_size("network-edit"), .min_size = window_min_size("network-edit")});
         return out;
     }
     static Node window_view(const Model& m, std::uint64_t id) {
         const Look L = look_of(m);
         Ui u{L, ctx()};
+        if (std::getenv("IRCPP_TRACE") != nullptr)
+            std::fprintf(stderr, "view %llu at %.0fx%.0f\n", static_cast<unsigned long long>(id), u.c.size.x, u.c.size.y);
         if (id == network_edit_window) return network_edit(u, m.netedit);
         return network_list(u, m.netlist);
     }
@@ -158,6 +161,7 @@ struct ClientApp {
         if (const auto part = scroll_part(p.node, "ulist-sb")) return msg::BarPress{msg::Bar::users, *part, p.local.y};
         if (const auto part = scroll_part(p.node, "tree-row-sb")) return msg::BarPress{msg::Bar::tree, *part, p.local.y};
         if (p.node == node_id("input")) return msg::InputPress{p.local.x, p.count, p.mods.shift};
+        if (const auto f = dialog_field(m, p.node)) return msg::FieldPress{*f, p.local.x, p.count, p.mods.shift};
         if (const int i = which(p.node, "pane", 2); i >= 0) return msg::PaneGrab{i};
         if (p.node == node_id("chat"))
             return msg::ChatPress{p.local.x, p.local.y + std::clamp(m.win.sess.chat.scroll.offset.y, 0.0f, m.win.sess.chat.scroll.max_offset.y), p.count};
@@ -168,6 +172,7 @@ struct ClientApp {
         if (const auto part = scroll_part(d.node, "ulist-sb")) return msg::BarDrag{msg::Bar::users, *part, d.travel.y()};
         if (const auto part = scroll_part(d.node, "tree-row-sb")) return msg::BarDrag{msg::Bar::tree, *part, d.travel.y()};
         if (d.node == node_id("input")) return msg::InputDrag{d.local.x};
+        if (const auto f = dialog_field(m, d.node); f && *f == m.field) return msg::FieldDrag{d.local.x};
         if (const int i = which(d.node, "pane", 2); i >= 0) return msg::PaneDrag{i, d.travel.x()};
         if (d.node == node_id("chat"))
             return msg::ChatDrag{d.local.x, d.local.y + std::clamp(m.win.sess.chat.scroll.offset.y, 0.0f, m.win.sess.chat.scroll.max_offset.y)};
@@ -208,6 +213,12 @@ struct ClientApp {
             if (t->text.empty() || t->mods.ctrl || t->mods.super) return std::nullopt;
             return msg::WinText{e.window, t->text};
         }
+        if (const auto* r = std::get_if<ResizeEvent>(&e.event); r && std::getenv("IRCPP_TRACE") != nullptr)
+            std::fprintf(stderr, "window %llu: %.0fx%.0f @%.2f\n", static_cast<unsigned long long>(e.window), r->size.x, r->size.y, r->dpi_scale);
+        return std::nullopt;
+    }
+    static std::optional<Msg> on(const Model&, const ResizeEvent& r) {
+        if (std::getenv("IRCPP_TRACE") != nullptr) std::fprintf(stderr, "main: %.0fx%.0f @%.2f\n", r.size.x, r.size.y, r.dpi_scale);
         return std::nullopt;
     }
 
@@ -218,6 +229,19 @@ private:
         return -1;
     }
     /// Which menu bar title or menu row a node is.
+    /// Which dialog entry a node is.
+    [[nodiscard]] static std::optional<Field> dialog_field(const Model& m, std::uint64_t node) {
+        if (m.netlist_open) {
+            if (const int i = which(node, "nl-user", 4); i >= 0) return static_cast<Field>(static_cast<int>(Field::nick1) + i);
+            if (node == node_id("nl-find")) return Field::find;
+            if (node == node_id("nl-net-edit")) return Field::rename;
+        }
+        if (m.editing) {
+            if (const int i = which(node, "ne-entry", 5); i >= 0) return static_cast<Field>(static_cast<int>(Field::ne_nick) + i);
+            if (node == node_id("ne-list-edit")) return Field::ne_cell;
+        }
+        return std::nullopt;
+    }
     [[nodiscard]] static std::optional<std::pair<nav::Area, int>> menu_area(const Model& m, std::uint64_t node) {
         const MainWindowState& w = m.win;
         if (w.popup_at) {
@@ -829,7 +853,7 @@ private:
                 m.netlist.selected = static_cast<int>(m.netlist.networks.size()) - 1;
                 m.netlist.edit_row = m.netlist.selected;
                 m.netlist.edit_text = "New Network";
-                m.field = Field::rename;
+                networks::focus_field(m, Field::rename, true);
                 break;
             }
             case 1:     // Remove
@@ -861,8 +885,41 @@ private:
     static Cmd handle(Model& m, msg::FocusField f) {
         if (m.field == Field::rename && f.field != Field::rename) finish_rename(m);
         if (m.field == Field::ne_cell && f.field != Field::ne_cell) networks::commit_cell(m);
-        m.field = f.field;
+        if (m.field != f.field) networks::focus_field(m, f.field, false);
         return {};
+    }
+    /// A press in a dialog entry: it takes the caret, which lands under the
+    /// pointer (a double press takes the word, a triple all of it).
+    static Cmd handle(Model& m, msg::FieldPress p) {
+        (void)handle(m, msg::FocusField{p.field});
+        const std::vector<float>* xs = field_xs(m, p.field);
+        (void)networks::edit_field(m, false, [&](InputState& in) {
+            if (xs != nullptr) in.xs = *xs;
+            edit::press(in, p.x, p.count, p.extend);
+        });
+        return {};
+    }
+    static Cmd handle(Model& m, msg::FieldDrag d) {
+        const std::vector<float>* xs = field_xs(m, m.field);
+        (void)networks::edit_field(m, false, [&](InputState& in) {
+            if (xs != nullptr) in.xs = *xs;
+            edit::drag(in, d.x);
+        });
+        return {};
+    }
+    /// Where the view last put the caret positions of a dialog entry.
+    static const std::vector<float>* field_xs(const Model& m, Field f) {
+        switch (f) {
+            case Field::nick1: case Field::nick2: case Field::nick3: case Field::user:
+                return &m.netlist.xs[static_cast<std::size_t>(static_cast<int>(f) - static_cast<int>(Field::nick1))];
+            case Field::find:   return &m.netlist.xs[4];
+            case Field::rename: return &m.netlist.xs[5];
+            case Field::ne_nick: case Field::ne_nick2: case Field::ne_real: case Field::ne_user: case Field::ne_password:
+                return &m.netedit.xs[static_cast<std::size_t>(static_cast<int>(f) - static_cast<int>(Field::ne_nick))];
+            case Field::ne_cell: return &m.netedit.xs[5];
+            case Field::none: return nullptr;
+        }
+        return nullptr;
     }
 
     // ── Edit Network ───────────────────────────────────────────────────
@@ -941,25 +998,68 @@ private:
     }
     static Cmd handle(Model& m, msg::WinKey k) {
         const bool list = k.window == network_list_window;
+        const bool cmd = k.mods.ctrl || k.mods.super;
+        using edit::Move;
+        const auto move = [&](Move how) {
+            (void)networks::edit_field(m, false, [&](InputState& in) { edit::move(in, how, k.mods.shift); });
+            return Cmd{};
+        };
+        if (cmd && m.field != Field::none) {
+            switch (k.key) {
+                case Key::a: (void)networks::edit_field(m, false, [](InputState& in) { edit::select_all(in); }); return {};
+                case Key::c: case Key::x: {
+                    std::string t;
+                    const bool pw = m.field == Field::ne_password;   // a password never goes to the clipboard
+                    (void)networks::edit_field(m, k.key == Key::x && !pw, [&](InputState& in) {
+                        t = edit::selected_text(in);
+                        if (k.key == Key::x && !pw) edit::cut_selection(in);
+                    });
+                    if (t.empty() || pw) return {};
+                    return Cmd{WriteClipboard{std::move(t)}};
+                }
+                case Key::v: {
+                    const std::uint64_t win = k.window;
+                    return Cmd{ReadClipboard<Msg>{[win](std::string s) -> Msg {
+                        std::erase_if(s, [](char c) { return c == '\n' || c == '\r'; });   // one line
+                        return msg::WinText{win, std::move(s)};
+                    }}};
+                }
+                case Key::backspace: networks::backspace(m, true); return {};
+                case Key::left:  return move(Move::word_left);
+                case Key::right: return move(Move::word_right);
+                default: break;
+            }
+        }
         switch (k.key) {
-            case Key::backspace: networks::backspace(m); return {};
+            case Key::backspace: networks::backspace(m, k.mods.alt); return {};
+            case Key::del: (void)networks::edit_field(m, true, [](InputState& in) { edit::delete_forward(in); }); return {};
+            case Key::left:  return move(k.mods.alt ? Move::word_left : Move::left);
+            case Key::right: return move(k.mods.alt ? Move::word_right : Move::right);
+            case Key::home:  return move(Move::home);
+            case Key::end:   return move(Move::end);
             case Key::escape:
-                if (m.field == Field::rename) { m.netlist.edit_row = -1; m.field = Field::none; return {}; }
-                if (m.field == Field::ne_cell) { m.netedit.edit_row = -1; m.field = Field::none; return {}; }
+                if (m.field == Field::rename) { m.netlist.edit_row = -1; networks::focus_field(m, Field::none, false); return {}; }
+                if (m.field == Field::ne_cell) { m.netedit.edit_row = -1; networks::focus_field(m, Field::none, false); return {}; }
                 return list ? handle(m, msg::NetClose{}) : handle(m, msg::EditClose{});
             case Key::enter:
                 if (m.field == Field::rename) { finish_rename(m); return {}; }
                 if (m.field == Field::ne_cell) { networks::commit_cell(m); return {}; }
                 return list ? handle(m, msg::NetConnect{}) : handle(m, msg::EditClose{});
             case Key::tab: {
-                // Tab walks the entries
+                // Tab walks the entries that take typing (a disabled one is skipped)
                 constexpr Field list_order[] = {Field::nick1, Field::nick2, Field::nick3, Field::user, Field::find};
-                constexpr Field edit_order[] = {Field::ne_nick, Field::ne_nick2, Field::ne_real, Field::ne_user, Field::ne_password};
-                const std::span<const Field> order = list ? std::span<const Field>{list_order} : std::span<const Field>{edit_order};
+                constexpr Field edit_all[] = {Field::ne_nick, Field::ne_nick2, Field::ne_real, Field::ne_user, Field::ne_password};
+                constexpr Field edit_global[] = {Field::ne_password};
+                const bool global = m.netedit.global_info;
+                const std::span<const Field> order = list ? std::span<const Field>{list_order}
+                                                   : global ? std::span<const Field>{edit_global} : std::span<const Field>{edit_all};
+                if (m.field == Field::rename) finish_rename(m);
+                if (m.field == Field::ne_cell) networks::commit_cell(m);
                 const auto it = std::ranges::find(order, m.field);
                 const std::ptrdiff_t at = it == order.end() ? -1 : it - order.begin();
                 const auto n = static_cast<std::ptrdiff_t>(order.size());
-                m.field = order[static_cast<std::size_t>(((at + (k.mods.shift ? -1 : 1)) % n + n) % n)];
+                const std::ptrdiff_t next = at < 0 && k.mods.shift ? n - 1 : ((at + (k.mods.shift ? -1 : 1)) % n + n) % n;
+                networks::focus_field(m, order[static_cast<std::size_t>(next)], true);
                 return {};
             }
             case Key::up: case Key::down:
@@ -1284,6 +1384,26 @@ int self_check(AppConfig cfg) {
         app.host().child_window(network_list_window)->type("x");
         app.tick();
         ok(M().user.nick1 == "ircppx", "typing goes into it");
+        {
+            auto* nw = app.host().child_window(network_list_window);
+            nw->press_key(Key::home, Mods{});
+            app.tick();
+            nw->type("_");
+            app.tick();
+            ok(M().user.nick1 == "_ircppx", "Home moves the caret, typing inserts there");
+            nw->press_key(Key::tab, Mods{});
+            app.tick();
+            nw->type("me2");
+            app.tick();
+            ok(M().field == Field::nick2 && M().user.nick2 == "me2", "Tab moves on and selects, typing replaces");
+            if (const auto r = app.host().child_node_rect(network_list_window, node_id("nl-user", 0))) {
+                nw->click({r->left() + 7, r->center().y});
+                app.tick();
+                nw->type("A");
+                app.tick();
+                ok(M().field == Field::nick1 && M().user.nick1.starts_with("A_"), "a press at the left of an entry puts the caret first");
+            }
+        }
         in(network_list_window, node_id("nl-btn", 2));
         ok(M().editing.has_value() && M().netedit.name == "New Network", "Edit opens Edit Network");
         const bool tls = M().networks.back().tls;
@@ -1410,6 +1530,7 @@ int main(int argc, char** argv) {
     AppConfig cfg;
     cfg.title = "ircpp";
     cfg.size = size;
+    cfg.min_size = window_min_size("main");
     cfg.fonts = fonts();
     if (headless) return self_check(std::move(cfg));
     return mayag::run<ClientApp>(std::move(cfg));

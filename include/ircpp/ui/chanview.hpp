@@ -150,7 +150,7 @@ struct ChanItem {
     ButtonOpts o{.checked = current, .pad_x = 4, .pad_y = 1, .min_height = 0};
     Node t = button_face(u, Node(text_owned(name) | font(fs) | fg(current ? L.ui.fg : ink)), hov, current, o);
     t.style().id = node_id(id, i);
-    t.style().cursor = CursorShape::pointer;
+    t.style().cursor = CursorShape::arrow;
     return t;
 }
 

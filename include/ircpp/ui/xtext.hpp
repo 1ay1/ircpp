@@ -480,6 +480,7 @@ struct LinkSink {
 
     Node text_area = (v_list(std::move(rows)) | scroll(s.scroll) | fill_both() | clip).build();
     text_area.style().id = node_id(id);
+    text_area.style().cursor = CursorShape::text;   // it's text you can select; links show the hand
 
     std::vector<Node> layers;
     layers.push_back(std::move(text_area));
@@ -503,7 +504,7 @@ struct LinkSink {
         Node pill = (h(text_owned(what) | font(L.text_size) | monospace | fg(hov ? L.pal.mark_fg() : L.pal.fg()))
                      | pad(2, 6) | bg(hov ? L.pal.mark_bg() : L.pal.bg()) | border(1, L.pal.fg().fade(0.5f))).build();
         pill.style().id = node_id(id, 1);
-        pill.style().cursor = CursorShape::pointer;
+        pill.style().cursor = CursorShape::arrow;
         layers.push_back((v(spacer(), h(spacer(), node(std::move(pill)))) | pad(4) | size(pct(100), pct(100)) | absolute(0, 0)).build());
     }
     Node area = (z(std::move(layers)) | grow(1, 1) | min_size(0, 0) | fill_height()).build();

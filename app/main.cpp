@@ -124,7 +124,7 @@ struct ClientApp {
 
     // ── look ───────────────────────────────────────────────────────────
     static Look look_of(const Model& m) {
-        Look L = Look::of(m.theme, m.dark);
+        Look L = Look::of(m.theme, m.dark, m.prefs.glow, m.prefs.glass);
         L.prefs = m.prefs;
         L.text_size = m.prefs.text_size;
         return L;
@@ -1894,7 +1894,7 @@ int render_png(Model m, Vec2 size, float dpi, const std::string& out) {
     c.text_measurer = &sm;
     Node root = settled_view<ClientApp>(m, c, size, sm);
     RenderOptions ro;
-    ro.background = t.background;
+    ro.background = t.background.fade(t.window_opacity);   // a glass theme's shot keeps its alpha
     ro.theme = t;
     ro.dpi_scale = dpi;
     ro.fonts = fonts();
@@ -2172,6 +2172,7 @@ int self_check(AppConfig cfg) {
                                                                        mm.synced.fold_meta, mm.client.quiet_meta)
                      + std::format("|{}|{}|{}|{}|{}|{}|{}", mm.prefs.caret_shape, mm.prefs.caret_blink, mm.prefs.input_flush,
                                    mm.prefs.input_nick, mm.spell_on, mm.spell_lang, mm.prefs.group_gap)
+                     + std::format("|{}|{}", mm.prefs.glow, mm.prefs.glass)
                      + std::format("|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", mm.prefs.stamp_format, mm.smart_minutes, mm.client.strip_colors,
                                    mm.client.shortcodes, mm.nick_suffix, mm.paste_mode, mm.paste_max, mm.sound, mm.sound_when_focused,
                                    mm.client.away_after.count())

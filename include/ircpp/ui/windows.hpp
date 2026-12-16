@@ -298,6 +298,8 @@ struct Setting {
     const auto B = [](std::string l, std::string button, std::string help = {}) { return S{S::button_, std::move(l), std::move(button), {}, true, std::move(help)}; };
     if (page == "Appearance") return {
         H("Look"), C("Theme", "ircpp", "The colours of every window and of the chat"), T("Dark mode", false),
+        C("Glow", "As the theme", "Selections, focus and accents shine in their colour"),
+        C("See-through window", "As the theme", "Glass panes; on macOS the desktop shows through"),
         H("Chat text"), C("Font", ""), N("Text size", "13", "px"), T("Show timestamps", true),
         C("Timestamp format", "13:45"),
         T("Colored nicknames", true, "Everyone's nickname in a colour of its own"),
@@ -372,6 +374,8 @@ struct Setting {
 /// The choices of a dropdown row (its first is the default). `fonts`: the
 /// installed monospace families, for "Font".
 [[nodiscard]] inline std::vector<std::string> pref_choices(std::string_view label, const std::vector<std::string>& fonts = {}) {
+    if (label == "Glow") return {"As the theme", "Off", "Soft", "Bright"};
+    if (label == "See-through window") return {"As the theme", "Solid", "A little", "A lot"};
     if (label == "Theme") {
         std::vector<std::string> v;
         for (const Skin& s : skins()) v.emplace_back(s.name);

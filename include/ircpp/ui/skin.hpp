@@ -146,6 +146,17 @@ struct Scheme {
     return p;
 }
 
+/// The glass and the neon of a theme, per mode.
+struct Fx {
+    float glass = 1.0f;     ///< the panes' opacity; below 1 the window sees through (macOS) and the wash shows
+    float glow  = 0.0f;     ///< 0..1: focus, selection, badges and accents shine in their colour
+    std::array<std::uint32_t, 3> wash{};   ///< the window behind the panes: a diagonal gradient (all 0: the panel colour)
+    float wash_alpha = 1.0f;
+    float blur  = 28.0f;    ///< how far the desktop behind is blurred (points)
+    [[nodiscard]] bool has_wash() const { return wash[0] != 0 || wash[1] != 0 || wash[2] != 0; }
+    [[nodiscard]] bool see_through() const { return glass < 1.0f; }
+};
+
 struct Skin {
     std::string_view id;      ///< the name in settings and on the command line
     std::string_view name;    ///< what the theme menu shows
@@ -161,6 +172,8 @@ struct Skin {
     std::optional<Palette> pal_light{}, pal_dark{};
     bool from_scheme = false;   ///< an editor colour scheme (the menu groups them)
     bool compact = false;       ///< tighter: rows, menus, the chat's groups, the input
+    Fx   fx_light{}, fx_dark{};  ///< glass and glow (the neon themes)
+    bool neon = false;          ///< one of the glass-and-neon themes (the menu groups them)
 };
 
 /// A theme made from a light and a dark Scheme, drawn by `engine`.
@@ -195,6 +208,17 @@ struct Skin {
                          .dim = shade(db, 2.2f), .tooltip_bg = shade(db, 0.8f), .tooltip_fg = hex(0xeeeeec),
                          .destructive = hex(0xc01c28), .throttle = hex(0xe5a50a)},
                 .radius = radius, .pal_light = pl, .pal_dark = pd};
+}
+
+/// A glass-and-neon theme: a Scheme per mode plus how see-through and how
+/// bright it is.
+[[nodiscard]] inline Skin glow_skin(std::string_view id, std::string_view name, const Scheme& light, const Scheme& dark,
+                                   const Fx& fx_light, const Fx& fx_dark) {
+    Skin s = scheme_skin(id, name, light, dark, Engine::modern, 2, true);
+    s.fx_light = fx_light;
+    s.fx_dark = fx_dark;
+    s.neon = true;
+    return s;
 }
 
 /// Every theme has the same layout: the modern engine, compact, square.
@@ -300,8 +324,80 @@ inline void unify(Skin& s) {
         scheme_skin("phosphor", "Phosphor",
             {0x0a0f0a, 0x0d150d, 0x143214, 0x3c7a3c, 0x33ff66, 0xff5555, 0xffaa33, 0xddff55, 0x33ff66, 0x66ffcc, 0x55ccff, 0xcc99ff, 0xff77cc, 0x1f8f3f},
             {0x0a0f0a, 0x0d150d, 0x143214, 0x3c7a3c, 0x33ff66, 0xff5555, 0xffaa33, 0xddff55, 0x33ff66, 0x66ffcc, 0x55ccff, 0xcc99ff, 0xff77cc, 0x1f8f3f}, Engine::clearlooks, 0),
+
+        // ── glass and neon: see-through panes over a colour wash, glowing accents ──
+        // Void: black glass, magenta and cyan light
+        glow_skin("void", "Void",
+            {0x05050a, 0x000000, 0x1c1a30, 0x6e6c90, 0xf0f0ff, 0xff3366, 0xff8a3d, 0xffe14d, 0x39ff9f, 0x2de2ff, 0x5c8dff, 0xc061ff, 0xff4fd8, 0xff2bd6},
+            {0x05050a, 0x000000, 0x1c1a30, 0x6e6c90, 0xf0f0ff, 0xff3366, 0xff8a3d, 0xffe14d, 0x39ff9f, 0x2de2ff, 0x5c8dff, 0xc061ff, 0xff4fd8, 0xff2bd6},
+            {.glass = 0.6f, .glow = 1.0f, .wash = {0x3a0a5c, 0x000000, 0x003d52}, .wash_alpha = 0.55f},
+            {.glass = 0.6f, .glow = 1.0f, .wash = {0x3a0a5c, 0x000000, 0x003d52}, .wash_alpha = 0.55f}),
+        // Obsidian: solid black for OLED screens, lit like a dashboard
+        glow_skin("obsidian", "Obsidian",
+            {0x000000, 0x000000, 0x1a1a1a, 0x5e5e5e, 0xeaeaea, 0xff453a, 0xff9f0a, 0xffd60a, 0x30d158, 0x64d2ff, 0x0a84ff, 0xbf5af2, 0xff375f, 0x0a84ff},
+            {0x000000, 0x000000, 0x1a1a1a, 0x5e5e5e, 0xeaeaea, 0xff453a, 0xff9f0a, 0xffd60a, 0x30d158, 0x64d2ff, 0x0a84ff, 0xbf5af2, 0xff375f, 0x0a84ff},
+            {.glow = 0.85f}, {.glow = 0.85f}),
+        // Aurora: a polar night, green and violet curtains
+        glow_skin("aurora", "Aurora",
+            {0x07131f, 0x050d16, 0x15324c, 0x6390ad, 0xe2f8ff, 0xff5c8a, 0xffa25f, 0xf0f57a, 0x3dffb0, 0x4ff0ff, 0x6aa8ff, 0xb08fff, 0xff7ad9, 0x3dffb0},
+            {0x07131f, 0x050d16, 0x15324c, 0x6390ad, 0xe2f8ff, 0xff5c8a, 0xffa25f, 0xf0f57a, 0x3dffb0, 0x4ff0ff, 0x6aa8ff, 0xb08fff, 0xff7ad9, 0x3dffb0},
+            {.glass = 0.62f, .glow = 0.9f, .wash = {0x00805a, 0x06203a, 0x5b23c8}, .wash_alpha = 0.5f},
+            {.glass = 0.62f, .glow = 0.9f, .wash = {0x00805a, 0x06203a, 0x5b23c8}, .wash_alpha = 0.5f}),
+        // Neon City: rain on a night street, pink signs and a yellow cursor
+        glow_skin("neon-city", "Neon City",
+            {0x0d0221, 0x0a0118, 0x2a1650, 0x8066b0, 0xf7f2ff, 0xff2a6d, 0xff9e2c, 0xfcee0a, 0x05ffa1, 0x01cdfe, 0x4d7cff, 0xb967ff, 0xff71ce, 0x01cdfe},
+            {0x0d0221, 0x0a0118, 0x2a1650, 0x8066b0, 0xf7f2ff, 0xff2a6d, 0xff9e2c, 0xfcee0a, 0x05ffa1, 0x01cdfe, 0x4d7cff, 0xb967ff, 0xff71ce, 0x01cdfe},
+            {.glass = 0.64f, .glow = 1.0f, .wash = {0xb0104a, 0x1a0540, 0x0080b0}, .wash_alpha = 0.5f},
+            {.glass = 0.64f, .glow = 1.0f, .wash = {0xb0104a, 0x1a0540, 0x0080b0}, .wash_alpha = 0.5f}),
+        // Vaporwave: pastel glass by day, a pink-and-cyan night
+        glow_skin("vaporwave", "Vaporwave",
+            {0xfdf4ff, 0xf6e8ff, 0xead6ff, 0x957bb0, 0x2b1645, 0xe0245e, 0xe8642a, 0xb88600, 0x0f9d77, 0x0592b0, 0x3b6cf2, 0x9b3df0, 0xe23fa8, 0xd946ef},
+            {0x1b0f2e, 0x160b26, 0x33205a, 0x8c74b4, 0xf8eaff, 0xff6b9a, 0xffa06b, 0xffe66b, 0x6bffcf, 0x6bf3ff, 0x8ab4ff, 0xd08bff, 0xff8be0, 0xff8be0},
+            {.glass = 0.66f, .glow = 0.6f, .wash = {0xff9de2, 0xc4b5fd, 0x8ff5ff}, .wash_alpha = 0.55f},
+            {.glass = 0.62f, .glow = 0.95f, .wash = {0xc2188f, 0x2a1250, 0x00a6c8}, .wash_alpha = 0.5f}),
+        // Ember: coals in the dark, orange light
+        glow_skin("ember", "Ember",
+            {0x120604, 0x0c0302, 0x34150b, 0xa06e58, 0xffede2, 0xff4433, 0xff8c1a, 0xffcf3f, 0x9be564, 0x5fd8c9, 0x6fa8ff, 0xe070ff, 0xff6f91, 0xff6a00},
+            {0x120604, 0x0c0302, 0x34150b, 0xa06e58, 0xffede2, 0xff4433, 0xff8c1a, 0xffcf3f, 0x9be564, 0x5fd8c9, 0x6fa8ff, 0xe070ff, 0xff6f91, 0xff6a00},
+            {.glass = 0.64f, .glow = 1.0f, .wash = {0x7a0e00, 0x140503, 0xc24400}, .wash_alpha = 0.5f},
+            {.glass = 0.64f, .glow = 1.0f, .wash = {0x7a0e00, 0x140503, 0xc24400}, .wash_alpha = 0.5f}),
+        // Abyss: the deep sea, lit by what lives there
+        glow_skin("abyss", "Abyss",
+            {0x020b18, 0x010712, 0x0e2e4a, 0x5580a0, 0xd8f4ff, 0xff6b81, 0xffa76b, 0xe6f56b, 0x4dffc3, 0x00e5ff, 0x3d9bff, 0x9d7bff, 0xff7bd0, 0x00e5ff},
+            {0x020b18, 0x010712, 0x0e2e4a, 0x5580a0, 0xd8f4ff, 0xff6b81, 0xffa76b, 0xe6f56b, 0x4dffc3, 0x00e5ff, 0x3d9bff, 0x9d7bff, 0xff7bd0, 0x00e5ff},
+            {.glass = 0.6f, .glow = 1.0f, .wash = {0x004a75, 0x020b18, 0x00806e}, .wash_alpha = 0.55f},
+            {.glass = 0.6f, .glow = 1.0f, .wash = {0x004a75, 0x020b18, 0x00806e}, .wash_alpha = 0.55f}),
+        // Toxic: black and acid lime
+        glow_skin("toxic", "Toxic",
+            {0x060a02, 0x040701, 0x1c2e09, 0x73914c, 0xecffd4, 0xff4d6d, 0xffa63d, 0xf4ff3d, 0xa6ff00, 0x3dffd6, 0x5ab2ff, 0xd17bff, 0xff6bd5, 0xa6ff00},
+            {0x060a02, 0x040701, 0x1c2e09, 0x73914c, 0xecffd4, 0xff4d6d, 0xffa63d, 0xf4ff3d, 0xa6ff00, 0x3dffd6, 0x5ab2ff, 0xd17bff, 0xff6bd5, 0xa6ff00},
+            {.glass = 0.64f, .glow = 1.0f, .wash = {0x3a6600, 0x060a02, 0x005248}, .wash_alpha = 0.5f},
+            {.glass = 0.64f, .glow = 1.0f, .wash = {0x3a6600, 0x060a02, 0x005248}, .wash_alpha = 0.5f}),
+        // Holo: iridescent foil, every hue at once
+        glow_skin("holo", "Holo",
+            {0xfbfaff, 0xf3f0ff, 0xe6e0ff, 0x8a84b0, 0x221d3a, 0xe0306a, 0xe06a20, 0xb08a00, 0x10a070, 0x0894b0, 0x4060f0, 0x8a40e8, 0xd040a8, 0x8a40e8},
+            {0x0e0c1a, 0x0a0914, 0x27223f, 0x8a84b0, 0xf4f2ff, 0xff5f8f, 0xffa36b, 0xfff07a, 0x7affc0, 0x7af5ff, 0x8aa8ff, 0xc69bff, 0xff9be6, 0xc69bff},
+            {.glass = 0.62f, .glow = 0.55f, .wash = {0xff9be6, 0x9bf5ff, 0xfff09b}, .wash_alpha = 0.6f},
+            {.glass = 0.6f, .glow = 0.9f, .wash = {0xa0207a, 0x0a5a7a, 0x8a7a00}, .wash_alpha = 0.5f}),
+        // Sakura: frosted pink glass, plum at night
+        glow_skin("sakura", "Sakura",
+            {0xfff5f8, 0xffeef3, 0xfcdce6, 0xae8696, 0x3d1f2b, 0xd6264f, 0xe0702a, 0xb38600, 0x2f9a62, 0x1593a8, 0x3d6fe0, 0x9c4ddb, 0xe0438f, 0xec4899},
+            {0x1f0f17, 0x190b12, 0x3c1e2d, 0x9c7286, 0xffe6f0, 0xff6b8b, 0xffa071, 0xffd97a, 0x7ee0a8, 0x7ad8e6, 0x86a8ff, 0xc99bff, 0xff8cc6, 0xff7eb6},
+            {.glass = 0.7f, .glow = 0.45f, .wash = {0xffb3d1, 0xfff0f5, 0xffd2b8}, .wash_alpha = 0.6f},
+            {.glass = 0.62f, .glow = 0.85f, .wash = {0x701a48, 0x1f0f17, 0x5a2a20}, .wash_alpha = 0.5f}),
+        // Glass: plain frosted glass, white by day and smoke by night
+        glow_skin("glass", "Glass",
+            {0xf8f9fb, 0xeef0f4, 0xdfe4ec, 0x737d8c, 0x161b24, 0xdc3545, 0xe5702a, 0xb07d00, 0x1f9d6b, 0x0a96b0, 0x1f74e8, 0x7c5ce0, 0xc93d8a, 0x007aff},
+            {0x15171c, 0x101216, 0x2a2e37, 0x7a8290, 0xe8ebf0, 0xff6b74, 0xff9f5a, 0xf2cc5c, 0x4fd49a, 0x52d3eb, 0x66b3ff, 0xb39dff, 0xff85c8, 0x0a84ff},
+            {.glass = 0.62f, .glow = 0.3f, .wash = {0xffffff, 0xe8eef8, 0xf4f0ff}, .wash_alpha = 0.45f},
+            {.glass = 0.58f, .glow = 0.5f, .wash = {0x2a2f3a, 0x08090b, 0x22262e}, .wash_alpha = 0.5f}),
     };
     for (Skin& s : v) unify(s);
+    // the two neon editor schemes glow too
+    for (Skin& s : v) {
+        if (s.id == "synthwave") s.fx_light = s.fx_dark = {.glass = 0.7f, .glow = 1.0f, .wash = {0x8a1a6a, 0x241b2f, 0x1a3a8a}, .wash_alpha = 0.5f};
+        if (s.id == "phosphor") s.fx_light = s.fx_dark = {.glow = 0.8f};
+    }
     return v;
     }();
     return all;

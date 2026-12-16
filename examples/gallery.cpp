@@ -116,7 +116,10 @@ int render_png(const std::string& scene, bool dark, Vec2 size, float dpi, const 
     c.text_measurer = &sm;
     Node root = settled_view<Gallery>(m, c, size, sm);
     RenderOptions ro;
-    ro.background = t.background;
+    // the main window's scenes of a glass theme keep their alpha (dialogs are solid windows)
+    const bool main_window = scene.starts_with("main") || scene == "menu" || scene == "nick-menu" || scene == "cmd-popup"
+                          || scene == "bars" || scene == "scrolled";
+    ro.background = main_window ? t.background.fade(t.window_opacity) : t.background;
     ro.theme = t;
     ro.dpi_scale = dpi;
     ro.fonts = fonts();

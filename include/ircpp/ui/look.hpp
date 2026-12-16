@@ -66,6 +66,8 @@ struct Prefs {
     bool  caret_blink = true;
     bool  input_flush = true;  ///< the modern input: a flush bar (else a framed box with room around it)
     int   group_gap   = 5;     ///< modern chat: minutes of quiet that start a new group
+    int   glow        = 0;     ///< 0 as the theme, 1 off, 2 soft, 3 bright
+    int   glass       = 0;     ///< 0 as the theme, 1 solid, 2 a little see-through, 3 a lot
 };
 
 struct Look {
@@ -74,6 +76,8 @@ struct Look {
     Prefs   prefs{};
     bool    dark = false;
     const Skin* skin = &skins().front();   ///< the engine and metrics the chrome is drawn with
+    Fx      fx{};                          ///< this mode's glass and glow
+    Rgb     solid_bg{};                    ///< the window colour before the glass (dialogs, popups)
 
     /// The platform's dialog font, in logical px (the DPI scale is applied
     /// on top): 13 on macOS (the system font) and GTK, 12 on Windows
@@ -90,13 +94,31 @@ struct Look {
     bool    overlay_scrollbars = false;
 
     /// The look of theme `id` (skins(); unknown names get the default).
-    [[nodiscard]] static Look of(std::string_view id, bool dark) {
+    /// `glow`: 0 as the theme, 1 off, 2 soft, 3 bright; `glass`: 0 as the
+    /// theme, 1 solid, 2 a little see-through, 3 a lot (Appearance settings).
+    [[nodiscard]] static Look of(std::string_view id, bool dark, int glow = 0, int glass = 0) {
         const Skin& s = find_skin(id);
         const Chrome& k = dark ? s.dark : s.light;
         const auto& own = dark ? s.pal_dark : s.pal_light;
         // a theme that is dark in both modes (Synthwave, Phosphor) draws as dark
         const bool looks_dark = luma(k.base) < 0.45f;
-        return Look{k, own ? *own : looks_dark ? Palette::dark() : Palette::light(), {}, looks_dark, &s};
+        Look L{k, own ? *own : looks_dark ? Palette::dark() : Palette::light(), {}, looks_dark, &s};
+        L.fx = dark ? s.fx_dark : s.fx_light;
+        if (glow == 1) L.fx.glow = 0.0f;
+        else if (glow == 2) L.fx.glow = 0.5f;
+        else if (glow == 3) L.fx.glow = 1.0f;
+        if (glass == 1) L.fx.glass = 1.0f;
+        else if (glass == 2) L.fx.glass = 0.8f;
+        else if (glass == 3) L.fx.glass = 0.55f;
+        L.solid_bg = k.bg;
+        if (L.fx.see_through()) {
+            // glass: the surfaces let the wash (and, on macOS, the desktop) through
+            const float g = L.fx.glass;
+            L.ui.bg = L.ui.bg.fade(g);
+            L.ui.base = L.ui.base.fade(g);
+            L.pal.c[COL_BG] = L.pal.c[COL_BG].fade(g);
+        }
+        return L;
     }
     [[nodiscard]] static Look light() { return of({}, false); }
     [[nodiscard]] static Look dark_mode() { return of({}, true); }
@@ -131,13 +153,28 @@ struct Look {
     [[nodiscard]] Rgb input_bg() const { return prefs.input_style ? pal.bg() : ui.base; }
     /// a hairline "alpha(currentColor, a)"
     [[nodiscard]] Rgb line(float a) const { return ui.fg.fade(a); }
+    /// how much this theme glows (0: not at all)
+    [[nodiscard]] float glow() const { return fx.glow; }
+
+    /// The window behind the panes: the theme's wash, else the window colour.
+    [[nodiscard]] Fill backdrop() const {
+        if (!fx.has_wash()) return solid_fill(ui.bg);
+        Fill f{.kind = FillKind::linear_gradient, .from = {0.0f, 0.0f}, .to = {1.0f, 1.0f}};
+        for (std::size_t i = 0; i < 3; ++i) f.stops[i] = {static_cast<float>(i) * 0.5f, hex(fx.wash[i]).fade(fx.wash_alpha)};
+        f.stop_count = 3;
+        return f;
+    }
 
     /// The mayag theme the kit runs under, so var:: tokens and any stock
     /// mayag widget dropped in agree with the GTK chrome.
     [[nodiscard]] Theme theme() const {
         Theme t = dark ? themes::midnight : themes::daylight;
         t.mode = dark ? Mode::dark : Mode::light;
-        t.background = ui.bg;
+        t.background = solid_bg.a > 0.0f ? solid_bg : ui.bg;
+#if defined(__APPLE__)
+        // glass: the window itself clears to nothing and sees the (blurred) desktop
+        if (fx.see_through()) { t.window_opacity = 0.0f; t.window_blur = fx.blur; }
+#endif
         t.surface = ui.base;
         t.surface_raised = ui.base;
         t.overlay = ui.base;

@@ -7,7 +7,8 @@ An IRC client in C++26, drawn on the GPU by [mayag](https://github.com/1ay1/maya
 A modern, simple IRC client: your networks and channels in a sidebar with
 unread badges, the chat with a timestamp column and right-aligned nicks, the
 people in the channel on the right, a roomy input box that suggests commands as
-you type `/`. One Settings window with the few things worth changing, 25 themes,
+you type `/`. One Settings window with the few things worth changing, 36 themes
+(glowing glass ones among them),
 light and dark. Underneath it is new code, organised in layers that only see the
 layers below them.
 
@@ -259,8 +260,8 @@ switches it at run time, previewing as you move through the list; `--theme ID`
 picks one from the command line (`--themes` lists the IDs); it's saved with the
 other settings.
 
-There are 25, all with a light and a dark mode except the two that are dark by
-nature (Synthwave '84, Phosphor):
+There are 36, all with a light and a dark mode except the ones that are dark by
+nature (Synthwave '84, Phosphor and most of the neon set):
 
 - Frost (the default) and Indigo (ircpp's first colours).
 - GTK-era colours: Clearlooks, Clearlooks Olive, Human, Ambiance, Bluecurve,
@@ -269,6 +270,16 @@ nature (Synthwave '84, Phosphor):
   Gruvbox, Catppuccin, Tokyo Night, Nord, Dracula, One, Rosé Pine, Everforest,
   Kanagawa, GitHub, Ayu, Tomorrow, Monokai, Synthwave '84, Phosphor (green
   screen).
+- Glass and neon: see-through panes over a colour wash, with selections,
+  focus, unread badges and each speaker's rail glowing in their colour. Void
+  (black glass, magenta and cyan), Obsidian (solid black for OLED screens),
+  Aurora, Neon City, Vaporwave, Ember, Abyss, Toxic, Holo, Sakura and Glass.
+  On macOS the window itself turns see-through and the desktop behind it is
+  blurred; elsewhere the panes show the theme's wash.
+
+Settings → Appearance has **Glow** (as the theme, off, soft, bright) and
+**See-through window** (as the theme, solid, a little, a lot), so any theme
+can glow or turn to glass and any neon theme can be calmed down.
 
 A theme is data (`ui/skin.hpp`): a light and a dark colour scheme. A new one is
 one entry in `skins()`; an editor-style theme is a `Scheme` per mode, fourteen

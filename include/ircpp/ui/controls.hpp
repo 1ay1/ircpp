@@ -373,7 +373,11 @@ namespace detail {
                     | absolute(on ? w - knob - 2 : 2.0f, 2))
               | size(w, hh)).build();
     if (!sensitive) n = (node(std::move(n)) | opacity(0.45f)).build();
-    else { n.style().id = id64; n.style().cursor = CursorShape::arrow; }
+    else {
+        if (on) n = paint::neon(u.L, std::move(n), k.selected_bg, 0.8f);
+        n.style().id = id64;
+        n.style().cursor = CursorShape::arrow;
+    }
     return n;
 }
 
@@ -486,10 +490,12 @@ namespace detail {
         std::vector<Node> segs;
         for (std::size_t i = 0; i < tabs.size(); ++i) {
             const bool on = i == active, hov = !on && u.hov(id, i);
-            Node t = (h(label_c(u, tabs[i], on ? k.fg : k.fg.fade(hov ? 0.9f : 0.7f))) | center | pad(5, 14)
+            const bool lit = on && u.L.glow() > 0.0f;
+            Node t = (h(label_c(u, tabs[i], lit ? k.selected_fg : on ? k.fg : k.fg.fade(hov ? 0.9f : 0.7f))) | center | pad(5, 14)
                       | radius(u.L.r(u.L.skin->radius - 1))
-                      | bg(on ? paint::raised(u.L) : hov ? k.fg.fade(0.05f) : k.bg.fade(0.0f))).build();
-            if (on) t = (node(std::move(t)) | shadow(2, paint::drop(u.L, 0.12f), {0, 1})).build();
+                      | bg(lit ? k.selected_bg : on ? paint::raised(u.L) : hov ? k.fg.fade(0.05f) : k.bg.fade(0.0f))).build();
+            if (lit) t = paint::neon(u.L, std::move(t), k.selected_bg, 0.8f);
+            else if (on) t = (node(std::move(t)) | shadow(2, paint::drop(u.L, 0.12f), {0, 1})).build();
             t.style().id = node_id(id, i);
             t.style().cursor = CursorShape::arrow;
             segs.push_back(std::move(t));

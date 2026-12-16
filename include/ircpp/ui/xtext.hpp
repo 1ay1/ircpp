@@ -666,7 +666,10 @@ namespace detail {
             col.style().layout.margin.top = top;
             // the rail: a group's messages hang off one line in the sender's colour
             const float rail_top = head ? gap_top : 0.0f;   // continuous down a group
-            Node rail = is_msg ? (h(box() | width(3) | fill_height() | radius(L.r(2)) | bg(ink.fade(l.mine ? 0.9f : 0.65f))) | width(rail_w)
+            // a glowing theme lights it like a neon tube
+            Node tube = (box() | width(3) | fill_height() | radius(L.r(2)) | bg(L.glow() > 0.0f ? ink : ink.fade(l.mine ? 0.9f : 0.65f))).build();
+            if (is_msg && L.glow() > 0.0f) tube.style().shadows[tube.style().shadow_count++] = Shadow{.blur = 2.0f + 5.0f * L.glow(), .color = ink.fade(0.55f * L.glow())};
+            Node rail = is_msg ? (h(node(std::move(tube))) | width(rail_w)
                                     | height(own_h - rail_top) | margin(rail_top, 0, 0, 0)).build()
                                : (v(node(std::move(mark))) | width(rail_w) | margin(top, 0, 0, 0)).build();
             const bool hot_fold = fold && u.hov(std::string{id} + "-fold", i);
@@ -681,8 +684,9 @@ namespace detail {
         rows.push_back(std::move(row));
         if (marker_shown && static_cast<int>(i) == s.marker_after) {
             const Rgb mk = L.pal[COL_MARKER];
-            rows.push_back((h(box() | height(1) | grow() | bg(mk), h(text<"NEW"> | font(std::round(L.ui_size * 0.7f)) | bold | fg(colors::white))
-                                | pad(0, 5) | height(14) | center | radius(L.r(4)) | bg(mk))
+            rows.push_back((h(node(paint::neon(L, (box() | height(1) | grow() | bg(mk)).build(), mk, 0.7f)),
+                              node(paint::neon(L, (h(text<"NEW"> | font(std::round(L.ui_size * 0.7f)) | bold | fg(colors::white))
+                                | pad(0, 5) | height(14) | center | radius(L.r(4)) | bg(mk)).build(), mk, 0.7f)))
                             | align(Align::center) | pad(0, 12, 0, lead) | height(9) | fill_width()).build());
         }
     }
@@ -707,6 +711,7 @@ namespace detail {
         Node pill_ = (h(text_owned(what) | font(L.ui_size) | bold | fg(L.ui.selected_fg)) | pad(5, 12) | radius(L.r(999))
                       | bg(hov ? lighten(L.ui.selected_bg, 0.06f) : L.ui.selected_bg)
                       | shadow(8, colors::black.fade(0.25f), {0, 2})).build();
+        pill_ = paint::neon(L, std::move(pill_), L.ui.selected_bg);
         pill_.style().id = node_id(id, 1);
         pill_.style().cursor = CursorShape::pointer;
         layers.push_back((v(spacer(), h(spacer(), node(std::move(pill_)), spacer())) | pad(10) | size(pct(100), pct(100)) | absolute(0, 0)).build());
@@ -836,7 +841,10 @@ namespace detail {
     // the separator, the whole height of the box
     if (L.prefs.indent && L.prefs.show_sep) {
         const float x = indent - std::floor((space + 1) / 2);
-        if (L.modern())
+        if (L.modern() && L.glow() > 0.0f)   // a glowing theme lights it: a neon line down the chat
+            layers.push_back(paint::neon(L, (box() | size(px(1), pct(100)) | bg(L.ui.selected_bg.fade(0.55f)) | absolute(x, 0)).build(),
+                                         L.ui.selected_bg, 0.45f));
+        else if (L.modern())
             layers.push_back((box() | size(px(1), pct(100)) | bg(L.pal.fg().fade(0.09f)) | absolute(x, 0)).build());
         else if (L.prefs.thin_sep)
             layers.push_back((box() | size(px(1), pct(100)) | bg(hex(0x8e8e9f)) | absolute(x, 0)).build());

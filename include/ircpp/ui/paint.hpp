@@ -34,6 +34,25 @@ enum class State { normal, hover, pressed, insensitive };
 /// The soft drop shadow under raised things.
 [[nodiscard]] inline Rgb drop(const Look& L, float a = 0.07f) { return colors::black.fade(L.dark ? a * 3.5f : a); }
 
+/// A glow of `c` around `n` in a glowing theme (nothing in the others);
+/// `k` scales it (a hover glows less than a selection).
+[[nodiscard]] inline Node neon(const Look& L, Node n, Rgb c, float k = 1.0f) {
+    const float g = L.glow() * k;
+    if (g <= 0.0f) return n;
+    return Node(node(std::move(n)) | shadow(3.0f + 9.0f * g, c.fade(0.6f * g), {0, 0}));
+}
+/// A popup's face (menus, tooltips): never as see-through as the glass
+/// panes, or the text under it would read through.
+[[nodiscard]] inline Rgb popup_face(const Look& L) {
+    Rgb c = raised(L);
+    c.a = std::max(c.a, 0.96f);
+    return c;
+}
+/// A popup's edge: a hairline, or a lit one in a glowing theme.
+[[nodiscard]] inline Rgb popup_edge(const Look& L, float a = 0.13f) {
+    return L.glow() > 0.0f ? L.ui.selected_bg.fade(0.25f + 0.3f * L.glow()) : hair(L, a);
+}
+
 /// The dark outline of buttons, entries and indicators.
 [[nodiscard]] inline Rgb edge(const Look& L, bool sensitive = true) {
     if (L.gtk2()) return sensitive ? shade(L.shade(0.475f), 1.04f) : L.shade(0.7f);
@@ -57,13 +76,16 @@ enum class State { normal, hover, pressed, insensitive };
             const Rgb f = down ? darken(a, 0.07f) : hov ? lighten(a, 0.05f) : a;
             auto b = node(std::move(n)) | radius(L.r(r)) | bg(off ? f.fade(0.45f) : f) | border(1, darken(a, 0.05f));
             if (off || down) return Node(std::move(b));
+            if (L.glow() > 0.0f) return neon(L, Node(std::move(b)), a, hov ? 1.0f : 0.75f);
             return Node(std::move(b) | shadow(3, a.fade(0.3f), {0, 1}));
         }
         const Rgb face = raised(L);
         const Rgb f = down ? mix(face, k.fg, 0.1f) : hov ? mix(face, k.fg, 0.045f) : face;
-        auto b = node(std::move(n)) | radius(L.r(r)) | bg(f) | border(1, hair(L, hov ? 0.2f : 0.15f));
+        auto b = node(std::move(n)) | radius(L.r(r)) | bg(f)
+               | border(1, hov && L.glow() > 0.0f ? k.selected_bg.fade(0.6f) : hair(L, hov ? 0.2f : 0.15f));
         if (off) return Node(std::move(b) | opacity(0.55f));
         if (down) return Node(std::move(b));
+        if (hov && L.glow() > 0.0f) return neon(L, Node(std::move(b)), k.selected_bg, 0.5f);
         return Node(std::move(b) | shadow(2, drop(L), {0, 1}));
     }
     if (L.gtk2()) {
@@ -95,6 +117,7 @@ enum class State { normal, hover, pressed, insensitive };
     if (L.modern()) {
         auto b = node(std::move(n)) | radius(L.r(square ? L.skin->radius + 2 : L.skin->radius)) | bg(sensitive ? fill : mix(fill, k.bg, 0.6f))
                | border(1, focus ? k.selected_bg : hair(L, square ? 0.08f : 0.16f));
+        if (focus && L.glow() > 0.0f) return neon(L, Node(std::move(b)), k.selected_bg);
         if (focus) return Node(std::move(b) | shadow(4, k.selected_bg.fade(0.35f), {0, 0}));
         return Node(std::move(b));
     }
@@ -138,7 +161,8 @@ enum class State { normal, hover, pressed, insensitive };
                           : Node(text<"\u2713"> | glyph_size(11) | bold | fg(k.selected_fg));
         auto b = h(node(std::move(mark))) | center | size(s, s) | radius(L.r(radio ? s / 2 : 4.0f))
                | bg(on ? k.selected_bg : k.base) | border(1, on ? k.selected_bg : hov ? k.selected_bg.fade(0.8f) : hair(L, 0.3f));
-        return sensitive ? Node(std::move(b)) : Node(std::move(b) | opacity(0.45f));
+        if (!sensitive) return Node(std::move(b) | opacity(0.45f));
+        return on ? neon(L, Node(std::move(b)), k.selected_bg, 0.8f) : Node(std::move(b));
     }
     if (L.gtk2()) {
         const Rgb ink = in_menu ? menu_ink : sensitive ? k.text : k.dim;
@@ -197,7 +221,7 @@ enum class State { normal, hover, pressed, insensitive };
 [[nodiscard]] inline Node menu_item(const Look& L, Node n, bool hot) {
     const Chrome& k = L.ui;
     if (!hot) return n;
-    if (L.modern()) return Node(node(std::move(n)) | radius(L.r(5)) | bg(k.selected_bg));
+    if (L.modern()) return neon(L, Node(node(std::move(n)) | radius(L.r(5)) | bg(k.selected_bg)), k.selected_bg, 0.6f);
     if (!L.gtk2()) return Node(node(std::move(n)) | bg(k.selected_bg));
     return Node(node(std::move(n)) | radius(1) | linear_gradient(shade(k.selected_bg, 1.06f), shade(k.selected_bg, 0.9f))
                 | border(1, shade(k.selected_bg, 0.8f)));
@@ -206,15 +230,15 @@ enum class State { normal, hover, pressed, insensitive };
 /// A drop-down menu's body.
 [[nodiscard]] inline Node menu_box(const Look& L, Node n) {
     if (L.modern())
-        return Node(node(std::move(n)) | radius(L.r(8)) | bg(raised(L)) | border(1, hair(L, 0.13f))
-                    | shadow(16, colors::black.fade(L.dark ? 0.5f : 0.16f), {0, 6}));
+        return neon(L, Node(node(std::move(n)) | radius(L.r(8)) | bg(popup_face(L)) | border(1, popup_edge(L))
+                            | shadow(16, colors::black.fade(L.dark ? 0.5f : 0.16f), {0, 6})), L.ui.selected_bg, 0.35f);
     if (!L.gtk2()) return Node(node(std::move(n)) | bg(L.ui.base) | border(1, colors::black.fade(0.23f)));
     const Rgb fill = L.dark ? L.shade(1.1f) : shade(L.ui.bg, 1.08f);
     return Node(node(std::move(n)) | bg(fill) | border(1, L.shade(0.6f)) | shadow(4, colors::black.fade(0.18f), {0, 2}));
 }
 /// The colour behind a menu's rows (for separators and gutters).
 [[nodiscard]] inline Rgb menu_bg(const Look& L) {
-    if (L.modern()) return raised(L);
+    if (L.modern()) return popup_face(L);
     return !L.gtk2() ? L.ui.base : L.dark ? L.shade(1.1f) : shade(L.ui.bg, 1.08f);
 }
 
@@ -231,7 +255,7 @@ enum class State { normal, hover, pressed, insensitive };
     const Chrome& k = L.ui;
     if (L.gtk2()) return Node(node(std::move(n)) | pad(4, 4) | bg(k.tooltip_bg) | border(1, k.tooltip_fg));
     if (L.modern())
-        return Node(node(std::move(n)) | pad(6, 10) | radius(L.r(7)) | bg(raised(L)) | border(1, hair(L, 0.14f))
+        return Node(node(std::move(n)) | pad(6, 10) | radius(L.r(7)) | bg(popup_face(L)) | border(1, popup_edge(L, 0.14f))
                     | shadow(10, colors::black.fade(L.dark ? 0.45f : 0.14f), {0, 4}));
     return Node(node(std::move(n)) | pad(6, 10) | radius(6) | bg(k.tooltip_bg.fade(0.97f)) | border(1, k.borders));
 }

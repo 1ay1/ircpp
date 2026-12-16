@@ -119,7 +119,7 @@ inline std::string acc(const MenuState& s, std::string_view k) {
                 const Skin& cur = find_skin(s.theme);
                 const Skin* prev = nullptr;
                 for (const Skin& k : skins()) {
-                    if (prev != nullptr && k.from_scheme != prev->from_scheme) t.sub.push_back(E::sep());
+                    if (prev != nullptr && (k.from_scheme != prev->from_scheme || k.neon != prev->neon)) t.sub.push_back(E::sep());
                     t.sub.push_back(rad(std::string{k.name}, &k == &cur));
                     prev = &k;
                 }

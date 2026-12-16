@@ -204,8 +204,12 @@ namespace detail {
         col.push_back(modern ? (v(node(std::move(bar))) | pad(6, 10, 0, 10) | fill_width() | bg(L.pal.bg())).build() : std::move(bar));
     }
     if (modern && L.prefs.input_flush) {
-        // the input: a flush bar under the chat, a hairline between them
-        col.push_back((box() | height(1) | fill_width() | bg(L.pal.fg().fade(0.1f))).build());
+        // the input: a flush bar under the chat, a hairline between them (lit in a glowing theme)
+        if (L.glow() > 0.0f)
+            col.push_back(paint::neon(L, (box() | height(1) | fill_width() | bg(L.ui.selected_bg.fade(sv.input.focused ? 0.9f : 0.45f))).build(),
+                                      L.ui.selected_bg, sv.input.focused ? 0.8f : 0.3f));
+        else
+            col.push_back((box() | height(1) | fill_width() | bg(L.pal.fg().fade(0.1f))).build());
         col.push_back((v(node(input_row(u, "input", "nick", sv.input, width_px))) | fill_width() | bg(L.pal.bg())).build());
     } else if (modern) {
         // framed: a field in the chat's colour with room around it
@@ -338,7 +342,11 @@ namespace detail {
     if (strip && tab_pos == 6) { rows.push_back(gap_box(1, 3)); rows.push_back(std::move(*strip)); }
 
     std::vector<Node> layers;
-    layers.push_back((v_list(std::move(rows)) | fill_both() | bg(L.ui.bg)).build());
+    {
+        Node root = (v_list(std::move(rows)) | fill_both()).build();
+        root.style().fill = L.backdrop();   // the theme's wash (glass themes), else the window colour
+        layers.push_back(std::move(root));
+    }
     if (s.menu.menubar && s.menu_open >= 0 && s.menu_open < static_cast<int>(menus.size())) {
         float x = 0;
         for (int i = 0; i < s.menu_open; ++i) x += menubar_item_width(u, menus[static_cast<std::size_t>(i)].title);

@@ -287,6 +287,16 @@ inline void apply_prefs(Model& m) {
     Prefs& p = m.prefs;
     // Appearance (the theme, dark mode and layout live in the model itself: live_prefs)
     p.color_nicks = pref_on(m, "Appearance", "Colored nicknames", true);
+    {
+        const auto pick = [&](std::string_view label, std::initializer_list<std::string_view> names) {
+            const std::string v = pref(m, "Appearance", label).value_or("");
+            int i = 0;
+            for (std::string_view n : names) { if (n == v) return i; ++i; }
+            return 0;
+        };
+        p.glow = pick("Glow", {"As the theme", "Off", "Soft", "Bright"});
+        p.glass = pick("See-through window", {"As the theme", "Solid", "A little", "A lot"});
+    }
     m.client.color_nicks = p.color_nicks;
     p.stamp = pref_on(m, "Appearance", "Show timestamps", true);
     {

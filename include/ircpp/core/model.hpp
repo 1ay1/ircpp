@@ -134,6 +134,7 @@ struct NetworkConfig {
     bool          autoconnect = false;
     bool          favourite = false;
     bool          use_global_identity = true;   ///< nick/user/real name from the Network List
+    std::string   bouncer;                      ///< "host:port" of the bouncer this goes through ("": direct)
 
     friend bool operator==(const NetworkConfig&, const NetworkConfig&) = default;
 };

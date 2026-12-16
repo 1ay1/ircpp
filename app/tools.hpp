@@ -13,6 +13,7 @@
 // the program carries out.
 
 #include "model.hpp"
+#include "bouncer.hpp"
 #include "fonts.hpp"
 #include "network_windows.hpp"
 
@@ -41,7 +42,7 @@ struct Out {
     std::string              insert;          ///< text for the input box
     bool                     save = false;    ///< write the settings file
     bool                     fullscreen_toggle = false;
-    std::optional<std::size_t> connect;       ///< connect m.networks[i]
+    std::vector<std::size_t> connect;         ///< connect these m.networks
 };
 
 /// The controls a tool window's clicks land on.
@@ -382,12 +383,12 @@ inline void open(Model& m, Tool t, Out& o) {
         case Tool::preferences: ts.prefs.edit.row = -1; ts.prefs.open = -1; break;
         case Tool::about: ts.about_page = 0; break;
         case Tool::bouncer:
-            ts.bnc.error.clear();
-            ts.bnc.row = 0;
-            if (!is_open(m, t)) ts.open.push_back(t);
-            networks::focus_field(m, Field::bnc, true);
-            ts.bnc.row = 0;
-            return;
+            bnc::stop(ts.bnc);
+            ts.bnc.v.step = 0;
+            ts.bnc.v.busy = false;
+            ts.bnc.row = -1;
+            if (m.field == Field::bnc) networks::focus_field(m, Field::none, false);
+            break;
         default: break;
     }
     if (!is_open(m, t)) ts.open.push_back(t);
@@ -411,6 +412,7 @@ inline void close(Model& m, Tool t) {
     if (t == Tool::text_events) m.tools.te.edit = -1;
     if (t == Tool::edit_list) m.tools.el.edit_col = -1;
     if (t == Tool::preferences) m.tools.prefs.edit.row = -1;
+    if (t == Tool::bouncer) bnc::stop(m.tools.bnc);
 }
 
 /// Open a one-line prompt.
@@ -459,7 +461,7 @@ inline void ask(Model& m, Ask a, std::string title, std::string label, std::stri
             case Tool::dcc_chat: spec(t, "DCC Chat List - ircpp", "dcc-chat"); break;
             case Tool::transfers: spec(t, "Uploads and Downloads - ircpp", "file-transfers", {}, {560, 220}); break;
             case Tool::message: spec(t, m.tools.message.title, "", {380, 150}, {300, 130}); break;
-            case Tool::bouncer: spec(t, "Connect to a Bouncer - ircpp", "", {520, 590}, {460, 560}); break;
+            case Tool::bouncer: spec(t, "Stay Online - ircpp", "", {540, 620}, {480, 560}); break;
             case Tool::count_: break;
         }
     }
@@ -539,21 +541,20 @@ inline void ask(Model& m, Ask a, std::string title, std::string label, std::stri
         case Tool::message: return message_dialog(u, "msg", ts.message.text, {{"_OK", true}});
         case Tool::bouncer: {
             const BouncerSetup& b = ts.bnc;
-            BouncerForm f{b.kind, b.host, b.user, b.password, b.network, b.tls, b.error, {}};
-            for (int r = 0; r < 4; ++r) {
-                EntryOpts& o = f.entries[static_cast<std::size_t>(r)];
-                o.xs = &ts.bnc_xs[static_cast<std::size_t>(r)];
-                if (m.field == Field::bnc && b.row == r) {
-                    o.focused = true;
-                    o.caret = m.field_caret;
+            const std::string* values[] = {&b.v.host, &b.v.user, &b.v.password, &b.v.other_host, &b.v.other_name, &b.v.account, &b.v.ppass};
+            std::array<EntryOpts, 7> e{};
+            for (std::size_t r = 0; r < 7; ++r) {
+                e[r].xs = &ts.bnc_xs[r];
+                if (m.field == Field::bnc && b.row == static_cast<int>(r)) {
+                    e[r].focused = true;
+                    e[r].caret = m.field_caret;
                     if (m.field_anchor >= 0) {
-                        const std::string& v = r == 0 ? b.host : r == 1 ? b.user : r == 2 ? b.password : b.network;
-                        o.sel_from = m.field_anchor;
-                        o.sel_to = m.field_caret < 0 ? static_cast<int>(v.size()) : m.field_caret;
+                        e[r].sel_from = m.field_anchor;
+                        e[r].sel_to = m.field_caret < 0 ? static_cast<int>(values[r]->size()) : m.field_caret;
                     }
                 }
             }
-            return bouncer_connect(u, f);
+            return stay_online(u, b.v, e);
         }
         case Tool::count_: break;
     }
@@ -596,11 +597,19 @@ inline void ask(Model& m, Ask a, std::string title, std::string label, std::stri
                 if ((i = btn("about-tab", 3)) >= 0) return h(t, on_cat, i);
                 if (node == node_id("about-link")) return h(t, on_button, 3);
                 break;
-            case Tool::bouncer:
-                if ((i = btn("bnc-btn", 2)) >= 0) return h(t, on_button, i);
-                if ((i = btn("bnc-kind", 3)) >= 0) return h(t, on_cat, i);
-                if (node == node_id("bnc-tls")) return h(t, on_toggle, 0);
+            case Tool::bouncer: {
+                // Stay online: its parts (see ui::stay_online)
+                const ui::StayOnline& v = ts.bnc.v;
+                if ((i = btn("so-btn", 3)) >= 0) return h(t, on_button, i);
+                if ((i = btn("so-choice", 3)) >= 0) return h(t, on_cat, i);
+                if (node == node_id("so-trust")) return h(t, on_toggle, 0);
+                if ((i = btn("so-net", static_cast<int>(v.nets.size()))) >= 0) return h(t, on_check, i);
+                if ((i = btn("so-pnet", static_cast<int>(v.pnets.size()))) >= 0) return h(t, on_row, i);
+                if ((i = btn("so-link", 3)) >= 0) return h(t, on_head, i);
+                if ((i = btn("so-mine-c", static_cast<int>(v.mine.size()))) >= 0) return h(t, on_spin_up, i);
+                if ((i = btn("so-mine-f", static_cast<int>(v.mine.size()))) >= 0) return h(t, on_spin_down, i);
                 break;
+            }
             case Tool::raw_log: if ((i = btn("raw-btn", 2)) >= 0) return h(t, on_button, i); break;
             case Tool::url_grabber:
                 if ((i = list("ug-list")) >= 0) return h(t, on_row, i);
@@ -690,7 +699,7 @@ inline void ask(Model& m, Ask a, std::string title, std::string label, std::stri
             case Tool::text_events: if (node == node_id("te-list-edit")) return std::pair{Field::te_cell, -1}; break;
             case Tool::edit_list: if (node == node_id("el-list-edit")) return std::pair{Field::el_cell, -1}; break;
             case Tool::bouncer:
-                for (int r = 0; r < 4; ++r)
+                for (int r = 0; r < 7; ++r)
                     if (node == node_id("bnc-entry", static_cast<std::size_t>(r))) return std::pair{Field::bnc, r};
                 break;
             case Tool::preferences: {
@@ -714,7 +723,7 @@ inline void ask(Model& m, Ask a, std::string title, std::string label, std::stri
         case Field::pref: return &m.tools.pref_xs;
         case Field::te_cell: return &m.tools.te_xs;
         case Field::el_cell: return &m.tools.el_xs;
-        case Field::bnc: return m.tools.bnc.row >= 0 && m.tools.bnc.row < 4 ? &m.tools.bnc_xs[static_cast<std::size_t>(m.tools.bnc.row)] : nullptr;
+        case Field::bnc: return m.tools.bnc.row >= 0 && m.tools.bnc.row < 7 ? &m.tools.bnc_xs[static_cast<std::size_t>(m.tools.bnc.row)] : nullptr;
         default: return nullptr;
     }
 }
@@ -848,6 +857,7 @@ inline void refresh(Model& m) {
     if (ts.open.empty()) return;
     if (is_open(m, Tool::channel_list)) refresh_channel_list(m);
     if (is_open(m, Tool::jump_to)) ts.jump.rows = jump_rows(m);
+    if (is_open(m, Tool::bouncer)) bnc::refresh(m);
     if (is_open(m, Tool::preferences)) {
         ts.prefs.live = live_prefs(m);
         if (ts.prefs.fonts.empty()) ts.prefs.fonts = chat_font_families();
@@ -1026,51 +1036,112 @@ inline void answer(Model& m, Out& o) {
     }
 }
 
-/// Connect to a Bouncer: check the form, save it as a network, connect.
-inline void add_bouncer(Model& m, Out& o) {
+/// Stay online: give an entry the caret.
+inline void bnc_focus(Model& m, int row) {
     BouncerSetup& b = m.tools.bnc;
-    const auto trim = [](std::string s) {
-        while (!s.empty() && s.front() == ' ') s.erase(s.begin());
-        while (!s.empty() && s.back() == ' ') s.pop_back();
-        return s;
-    };
-    std::string host = trim(b.host);
-    const std::string user = trim(b.user), net = trim(b.network);
-    if (host.starts_with("ircs://")) { host = host.substr(7); b.tls = true; }
-    else if (host.starts_with("irc://")) host = host.substr(6);
-    if (host.empty()) { b.error = "Enter the bouncer's address."; b.row = 0; networks::focus_field(m, Field::bnc, true); b.row = 0; return; }
-    if (user.empty() && b.kind != 2) { b.error = "Enter your bouncer username."; b.row = 1; networks::focus_field(m, Field::bnc, true); b.row = 1; return; }
-    if (b.kind == 1 && net.empty()) { b.error = "ZNC needs the network's name (as set up in ZNC)."; b.row = 3; networks::focus_field(m, Field::bnc, true); b.row = 3; return; }
-    std::uint16_t port = b.tls ? 6697 : 6667;
-    if (const auto colon = host.rfind(':'); colon != std::string::npos && host.find(']') == std::string::npos) {
-        int p = 0;
-        const auto [ptr, ec] = std::from_chars(host.data() + colon + 1, host.data() + host.size(), p);
-        if (ec != std::errc{} || p <= 0 || p > 65535) { b.error = "The port after ':' isn't a number."; return; }
-        port = static_cast<std::uint16_t>(p);
-        host.resize(colon);
+    b.row = row;
+    networks::focus_field(m, Field::bnc, false);
+    b.row = row;
+}
+
+/// Stay online's Connect on the networks page (or when the bouncer has
+/// added them): make the entries, connect, close.
+inline void bnc_connect(Model& m, Out& o) {
+    std::vector<std::size_t> idx;
+    if (!bnc::apply_networks(m, idx)) return;   // the bouncer is adding networks first
+    BouncerSetup& b = m.tools.bnc;
+    if (!b.add_errors.empty()) {
+        std::string why;
+        for (const auto& e : b.add_errors) why += (why.empty() ? "" : "; ") + e;
+        say(m, "The bouncer couldn't add every network: " + why);
     }
-    core::NetworkConfig n;
-    n.name = net.empty() ? host : net + " (bouncer)";
-    n.host = host;
-    n.port = port;
-    n.tls = b.tls;
-    const std::string login = user + (net.empty() ? "" : "/" + net);
-    switch (b.kind) {
-        case 0: n.sasl_user = login; n.sasl_password = b.password; break;   // soju: SASL PLAIN
-        case 1: n.password = login + ":" + b.password; break;              // ZNC: PASS user/net:pass
-        default: n.password = b.password; if (!user.empty()) { n.user = user; } break;
-    }
-    n.autoconnect = true;
-    // the same bouncer again: update it instead of adding a twin
-    std::size_t at = m.networks.size();
-    for (std::size_t i = 0; i < m.networks.size(); ++i) if (m.networks[i].name == n.name) at = i;
-    if (at == m.networks.size()) m.networks.push_back(n);
-    else m.networks[at] = n;
-    b.error.clear();
-    b.password.clear();
+    b.v.password.clear();
+    b.sig.clear();
     close(m, Tool::bouncer);
     o.save = true;
-    o.connect = at;
+    o.connect = std::move(idx);
+}
+
+/// Keep me online on my network: log in with the account, ask to stay on.
+inline void bnc_keep_online(Model& m, Out& o) {
+    ui::StayOnline& v = m.tools.bnc.v;
+    if (v.pnet < 0 || v.pnet >= static_cast<int>(v.pnets.size())) return;
+    for (std::size_t i = 0; i < m.networks.size(); ++i) {
+        core::NetworkConfig& n = m.networks[i];
+        if (n.name != v.pnets[static_cast<std::size_t>(v.pnet)]) continue;
+        n.sasl_user = v.account;
+        n.sasl_password = v.ppass;
+        n.autoconnect = true;
+        const std::string always = "msg NickServ SET always-on true";
+        if (!std::ranges::contains(n.commands, always)) n.commands.push_back(always);
+        v.ppass.clear();
+        close(m, Tool::bouncer);
+        o.save = true;
+        o.connect = {i};
+        return;
+    }
+}
+
+/// Stay online: a click.
+inline void bnc_hit(Model& m, const msg::ToolHit& x, Out& o) {
+    BouncerSetup& b = m.tools.bnc;
+    ui::StayOnline& v = b.v;
+    const auto go = [&](int step) {
+        bnc::stop(b);
+        v.step = step;
+        v.busy = false;
+        if (m.field == Field::bnc) networks::focus_field(m, Field::none, false);
+        if (step == 1) { b.sig.clear(); bnc_focus(m, v.host.empty() ? 0 : v.user.empty() ? 1 : 2); }
+    };
+    switch (x.part) {
+        case on_cat: go(x.i == 0 ? 1 : x.i == 1 ? 3 : 4); break;
+        case on_toggle: v.trust = !v.trust; break;   // the check runs again (refresh sees the change)
+        case on_check:
+            if (x.i >= 0 && x.i < static_cast<int>(v.nets.size()) && !v.busy) v.nets[static_cast<std::size_t>(x.i)].chosen = !v.nets[static_cast<std::size_t>(x.i)].chosen;
+            break;
+        case on_row: {   // a network to keep me online on: check it can
+            if (x.i < 0 || x.i >= static_cast<int>(v.pnets.size())) break;
+            v.pnet = x.i;
+            for (const core::NetworkConfig& n : m.networks)
+                if (n.name == v.pnets[static_cast<std::size_t>(x.i)]) {
+                    if (v.account.empty()) v.account = !n.sasl_user.empty() ? n.sasl_user : m.user.nick1;
+                    bnc::start(m, bnc::Goal::persist, {n.host, n.port, n.tls});
+                }
+            break;
+        }
+        case on_head: {
+            static constexpr std::string_view urls[] = {"https://soju.im", "https://wiki.znc.in", "https://ergo.chat"};
+            if (x.i >= 0 && x.i < 3) o.open_urls.emplace_back(urls[x.i]);
+            break;
+        }
+        case on_spin_up: case on_spin_down: {   // your bouncers: Connect / Disconnect, Forget
+            if (x.i < 0 || x.i >= static_cast<int>(v.mine.size())) break;
+            ui::BncMine& mine = v.mine[static_cast<std::size_t>(x.i)];
+            const std::string host = mine.host;
+            if (x.part == on_spin_down && !mine.forget_armed) { mine.forget_armed = true; break; }
+            for (const core::Server& s : m.client.servers()) {
+                const bool its = std::ranges::any_of(m.networks, [&](const core::NetworkConfig& n) { return n.bouncer == host && n.name == s.cfg.name; });
+                if (its && s.state != core::LinkState::offline && (x.part == on_spin_down || mine.online > 0))
+                    for (auto& e : m.client.disconnect(s.id, {}, core::Clock::now())) o.fx.push_back(std::move(e));
+            }
+            if (x.part == on_spin_down) {
+                std::erase_if(m.networks, [&](const core::NetworkConfig& n) { return n.bouncer == host; });
+                o.save = true;
+            } else if (mine.online == 0) {
+                for (std::size_t i = 0; i < m.networks.size(); ++i) if (m.networks[i].bouncer == host) o.connect.push_back(i);
+            }
+            break;
+        }
+        case on_button:
+            if (x.i == 1) { bnc::stop(b); close(m, Tool::bouncer); break; }
+            if (x.i == 0) { go(v.step == 2 ? 1 : 0); break; }
+            if (v.step == 1 && v.can_next) { bnc::fill_networks(m); go(2); }
+            else if (v.step == 2 && !v.busy) bnc_connect(m, o);
+            else if (v.step == 3 && v.pstatus == ui::BncStatus::ok && !v.account.empty() && !v.ppass.empty()) bnc_keep_online(m, o);
+            else if (v.step == 4) go(0);
+            break;
+        default: break;
+    }
 }
 
 /// The Theme dropdown shows the theme under the pointer (or the keys) on
@@ -1095,14 +1166,7 @@ inline void handle(Model& m, const msg::ToolHit& x, Out& o) {
     const bool twice = x.count >= 2;
     const auto pick = [&](int& sel, int i) { sel = i; };
     switch (x.tool) {
-        case Tool::bouncer: {
-            BouncerSetup& b = ts.bnc;
-            if (x.part == on_cat) { b.kind = std::clamp(x.i, 0, 2); if (b.kind == 2 && b.row == 3) b.row = 0; break; }
-            if (x.part == on_toggle) { b.tls = !b.tls; break; }
-            if (x.i == 0) { close(m, x.tool); break; }
-            add_bouncer(m, o);
-            break;
-        }
+        case Tool::bouncer: bnc_hit(m, x, o); break;
         case Tool::about:
             if (x.part == on_cat) { ts.about_page = std::clamp(x.i, 0, 2); ts.about_scroll.offset = {}; }
             else if (x.i == 3) o.open_urls.emplace_back(ui::website);
@@ -1414,14 +1478,19 @@ inline bool key(Model& m, Tool t, Key k, Mods mods, Out& o) {
             case Tool::mentions: handle(m, {t, on_row, ts.mention_sel, 2}, o); return true;
             case Tool::message: case Tool::about: close(m, t); return true;
             case Tool::preferences: if (m.field == Field::pref) { networks::focus_field(m, Field::none, false); return true; } return false;
-            case Tool::bouncer: add_bouncer(m, o); return true;
+            case Tool::bouncer: handle(m, {t, on_button, 2, 1}, o); return true;
             default: return false;
         }
     }
     if (k == Key::tab && t == Tool::bouncer) {
+        // the entries of the page showing, in order
         BouncerSetup& b = ts.bnc;
-        const int n = b.kind == 2 ? 3 : 4;
-        const int next = ((m.field == Field::bnc ? b.row : -1) + (mods.shift ? n - 1 : 1) + n) % n;
+        const int step = b.v.step;
+        const int first = step == 1 ? 0 : step == 2 ? 3 : step == 3 ? 5 : -1;
+        if (first < 0) return true;
+        const int n = step == 1 ? 3 : 2;
+        const int at = m.field == Field::bnc && b.row >= first && b.row < first + n ? b.row - first : -1;
+        const int next = first + (at + (mods.shift ? n - 1 : 1) + n) % n;
         b.row = next;
         networks::focus_field(m, Field::bnc, true);
         b.row = next;

@@ -162,6 +162,10 @@ struct ClientApp {
         for (const Conn& c : m.conns)
             subs.push_back(Sub::stream(std::format("link:{}:{}", std::to_underlying(c.server), c.generation),
                                        &link_body, c.server, c.generation, c.link));
+        // Stay online's check: its own connection, and a clock while the window is open
+        if (m.tools.bnc.link)
+            subs.push_back(Sub::stream(std::format("bnc:{}", m.tools.bnc.gen), &probe_body, m.tools.bnc.gen, m.tools.bnc.link));
+        if (tools::is_open(m, Tool::bouncer)) subs.push_back(Sub::every(250ms, msg::BncTick{}));
         return Sub::batch(std::move(subs));
     }
 
@@ -291,6 +295,9 @@ private:
                           std::shared_ptr<net::Link> link) {
         link->run(stop, [&](net::Event e) { (void)out.send(msg::Net{id, gen, std::move(e)}); });
     }
+    static void probe_body(mayag::Sink<Msg> out, std::stop_token stop, int gen, std::shared_ptr<net::Link> link) {
+        link->run(stop, [&](net::Event e) { (void)out.send(msg::BncProbe{gen, std::move(e)}); });
+    }
 
     // ── carrying out the client's effects ──────────────────────────────
     static Conn* conn(Model& m, core::ServerId id) {
@@ -381,6 +388,29 @@ private:
         }, n.event);
     }
     static Cmd handle(Model& m, msg::Second) { return apply(m, m.client.tick(now())); }
+    /// Stay online's check said something.
+    static Cmd handle(Model& m, msg::BncProbe p) {
+        BouncerSetup& b = m.tools.bnc;
+        if (p.gen != b.gen || !b.link) return {};   // an old check
+        const bool adding = b.goal == bnc::Goal::add;
+        std::visit(overloaded{
+            [&](net::ev::Opened&) { bnc::on_open(m); },
+            [&](net::ev::Line& l) { bnc::on_line(m, l.text); },
+            [&](net::ev::Closed& c) { bnc::on_close(m, c.reason); },
+            [&](net::ev::Queued&) {},
+        }, p.event);
+        // the bouncer has added the networks: now their entries can log in
+        if (adding && b.done && b.v.busy) {
+            tools::Out out;
+            tools::bnc_connect(m, out);
+            return carry_out(m, std::move(out));
+        }
+        return {};
+    }
+    static Cmd handle(Model& m, msg::BncTick) {
+        bnc::tick(m);
+        return {};
+    }
 
     // ── the tree ───────────────────────────────────────────────────────
     static Cmd handle(Model& m, msg::FocusRow r) {
@@ -683,7 +713,7 @@ private:
         else if (l == "Fullscreen") { ms.fullscreen = !ms.fullscreen; return Cmd{SetFullscreen{ms.fullscreen}}; }
         // the Server menu
         else if (l == "Channel List") return tool(Tool::channel_list);
-        else if (l.starts_with("Bouncer") || l.starts_with("Connect to a Bouncer")) return tool(Tool::bouncer);
+        else if (l.starts_with("Bouncer") || l.starts_with("Stay Online")) return tool(Tool::bouncer);
         // the Usermenu's defaults
         else if (l == "Leave Channel" && s && s->kind == core::Kind::channel) return apply(m, m.client.input(here, "/part", now()));
         else if (l == "Server Links") return apply(m, m.client.input(here, "/quote LINKS", now()));
@@ -760,7 +790,8 @@ private:
         if (o.focus) focus(m, *o.focus);
         if (!o.insert.empty()) { edit::insert(m.win.sess.input, o.insert); after_edit(m); }
         if (o.save) networks::save(m);
-        if (o.connect && *o.connect < m.networks.size()) { m.netlist_open = false; c = Cmd::batch(std::move(c), connect_network(m, *o.connect)); }
+        for (const std::size_t i : o.connect)
+            if (i < m.networks.size()) { m.netlist_open = false; c = Cmd::batch(std::move(c), connect_network(m, i)); }
         if (!o.clipboard.empty()) c = Cmd::batch(std::move(c), Cmd{WriteClipboard{std::move(o.clipboard)}});
         if (m.tools.prompt.ask == Ask::search && !tools::is_open(m, Tool::prompt) && !m.tools.prompt.value.empty()) {
             // the prompt just answered a search
@@ -1920,30 +1951,84 @@ int self_check(AppConfig cfg) {
         in(window_of(Tool::preferences), node_id("pref-close"));
         ok(!tools::is_open(M(), Tool::preferences), "Done closes Settings");
 
-        // Connect to a Bouncer: type the form, Enter adds the network and connects
+        // Stay online: the window, step by step
         app.send(msg::OpenTool{Tool::bouncer});
-        ok(tools::is_open(M(), Tool::bouncer) && M().field == Field::bnc && M().tools.bnc.row == 0, "the bouncer form opens on Address");
+        ok(tools::is_open(M(), Tool::bouncer) && M().tools.bnc.v.step == 0, "Stay online opens on its choices");
+        in(window_of(Tool::bouncer), node_id("so-choice", 0));
+        ok(M().tools.bnc.v.step == 1 && M().field == Field::bnc && M().tools.bnc.row == 0, "I have a bouncer: the caret in Address");
         if (auto* bw = app.host().child_window(window_of(Tool::bouncer))) {
-            bw->press_key(Key::enter, Mods{});
+            bw->type("not an address");
             app.tick();
-            ok(tools::is_open(M(), Tool::bouncer) && !M().tools.bnc.error.empty(), "an empty form says what's missing");
-            for (const char* t : {"127.0.0.1:1", "me", "secret", "libera"}) {
-                bw->type(t);
-                bw->press_key(Key::tab, Mods{});
-                app.tick();
-            }
-            const std::size_t nets_before = M().networks.size();
-            bw->press_key(Key::enter, Mods{});
+            ok(M().tools.bnc.v.status == ui::BncStatus::no, "a bad address says so as you type");
+            for (int i = 0; i < 20; ++i) bw->press_key(Key::backspace, Mods{});
+            bw->type("bnc.example.org");
+            bw->press_key(Key::tab, Mods{});
             app.tick();
-            ok(!tools::is_open(M(), Tool::bouncer) && M().networks.size() == nets_before + 1, "Enter adds the bouncer as a network");
-            const core::NetworkConfig& b = M().networks.back();
-            ok(b.host == "127.0.0.1" && b.port == 1 && b.sasl_user == "me/libera" && b.sasl_password == "secret",
-               "soju: SASL as user/network, the port from the address");
-            app.send(msg::OpenTool{Tool::bouncer});
-            app.send(msg::ToolHit{Tool::bouncer, tools::on_cat, 1, 1});
-            app.send(msg::ToolHit{Tool::bouncer, tools::on_button, 1, 1});
-            ok(M().networks.back().password.starts_with("me/libera:") && M().networks.back().sasl_user.empty(),
-               "ZNC: PASS user/network:password");
+            ok(M().tools.bnc.row == 1 && M().tools.bnc.v.status_text.starts_with("Fill in"), "Tab to User name; it asks for the login");
+            ok(!M().tools.bnc.v.can_next, "Next waits for a good check");
+        }
+        app.send(msg::ToolHit{Tool::bouncer, tools::on_button, 0, 1});
+        app.send(msg::ToolHit{Tool::bouncer, tools::on_cat, 2, 1});
+        ok(M().tools.bnc.v.step == 4, "What's a bouncer? explains");
+        app.send(msg::ToolHit{Tool::bouncer, tools::on_button, 1, 1});
+        ok(!tools::is_open(M(), Tool::bouncer), "Cancel closes it");
+        {
+            // the check, by its protocol: a soju that lets us in and lists its networks
+            Model pm;
+            pm.tools.bnc.v.host = "bnc.example.org";
+            pm.tools.bnc.v.user = "me";
+            pm.tools.bnc.v.password = "pw";
+            bnc::start(pm, bnc::Goal::login, *bnc::parse_address("bnc.example.org"));
+            bnc::on_open(pm);
+            bnc::on_line(pm, ":soju CAP * LS :sasl soju.im/bouncer-networks batch");
+            bnc::on_line(pm, ":soju CAP * ACK :soju.im/bouncer-networks batch");
+            bnc::on_line(pm, ":soju 001 ircpp1001 :Welcome");
+            ok(pm.tools.bnc.listing, "soju: in, it asks for the networks");
+            bnc::on_line(pm, ":soju BATCH +n soju.im/bouncer-networks");
+            bnc::on_line(pm, "@batch=n :soju BOUNCER NETWORK 1 name=Libera.Chat;host=irc.libera.chat;state=connected");
+            bnc::on_line(pm, ":soju BATCH -n");
+            ok(pm.tools.bnc.v.can_next && pm.tools.bnc.v.kind == "soju" && pm.tools.bnc.found == std::vector<std::string>{"Libera.Chat"},
+               "soju found, password right, its networks listed");
+            bnc::fill_networks(pm);
+            ok(!pm.tools.bnc.v.nets.empty() && pm.tools.bnc.v.nets[0].on_bouncer && pm.tools.bnc.v.nets.size() > 1,
+               "the networks page: what it's on, then popular ones to add");
+            pm.tools.bnc.v.nets[1].chosen = true;   // OFTC
+            std::vector<std::size_t> idx;
+            ok(!bnc::apply_networks(pm, idx) && pm.tools.bnc.goal == bnc::Goal::add && pm.tools.bnc.todo.size() == 1
+               && pm.tools.bnc.todo[0].starts_with("BOUNCER ADDNETWORK name=OFTC;host=irc.oftc.net"), "Connect asks soju to add OFTC first");
+            bnc::on_open(pm);
+            bnc::on_line(pm, ":soju CAP * LS :soju.im/bouncer-networks");
+            bnc::on_line(pm, ":soju 001 ircpp :Welcome");
+            bnc::on_line(pm, ":soju BOUNCER ADDNETWORK 2");
+            ok(pm.tools.bnc.done && bnc::apply_networks(pm, idx) && idx.size() == 2, "added: an entry for each network");
+            const core::NetworkConfig& e = pm.networks[idx[1]];
+            ok(e.name == "OFTC (bouncer)" && e.sasl_user == "me/OFTC" && e.sasl_password == "pw" && e.bouncer == "bnc.example.org:6697",
+               "each logs in as user/network, through the bouncer");
+            // a wrong password, a plain server, ZNC
+            bnc::start(pm, bnc::Goal::login, *bnc::parse_address("bnc.example.org"));
+            bnc::on_line(pm, ":soju 464 * :Invalid password");
+            ok(pm.tools.bnc.v.status == ui::BncStatus::no && pm.tools.bnc.v.status_text.contains("wrong"), "a wrong password says so");
+            bnc::start(pm, bnc::Goal::login, *bnc::parse_address("irc.libera.chat"));
+            bnc::on_line(pm, ":x CAP * LS :sasl multi-prefix");
+            bnc::on_line(pm, ":x 001 me :hi");
+            ok(pm.tools.bnc.v.status_text.contains("plain IRC server"), "a plain server isn't taken for a bouncer");
+            bnc::start(pm, bnc::Goal::login, *bnc::parse_address("znc.example.org:6698"));
+            bnc::on_line(pm, ":irc.znc.in CAP * LS :znc.in/playback");
+            bnc::on_line(pm, ":irc.znc.in 001 me :hi");
+            bnc::on_line(pm, ":*status!znc@znc.in PRIVMSG me :+---------+-------+");
+            bnc::on_line(pm, ":*status!znc@znc.in PRIVMSG me :| Network | OnIRC |");
+            bnc::on_line(pm, ":*status!znc@znc.in PRIVMSG me :+---------+-------+");
+            bnc::on_line(pm, ":*status!znc@znc.in PRIVMSG me :| libera  | Yes   |");
+            bnc::on_line(pm, ":*status!znc@znc.in PRIVMSG me :+---------+-------+");
+            ok(pm.tools.bnc.v.kind == "znc" && pm.tools.bnc.found == std::vector<std::string>{"libera"}, "ZNC found, its networks listed");
+            ok(bnc::entry_for(pm.tools.bnc, *bnc::parse_address("znc.example.org:6698"), "libera").password == "me/libera:pw",
+               "ZNC logs in with PASS user/network:password");
+            bnc::start(pm, bnc::Goal::login, *bnc::parse_address("bnc.example.org"));
+            bnc::on_close(pm, "TLS: certificate rejected (self-signed certificate)");
+            ok(pm.tools.bnc.v.cert_bad && pm.tools.bnc.v.status_text.contains("self-signed"), "a self-signed certificate can be trusted");
+            ok(bnc::parse_address("irc://h.example:6667")->tls == false && bnc::parse_address("h.example")->port == 6697,
+               "addresses: irc:// is plain, the default is TLS on 6697");
+            bnc::stop(pm.tools.bnc);
         }
 
         app.send(msg::OpenTool{Tool::ignore_list});

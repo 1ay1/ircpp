@@ -88,6 +88,7 @@ std::string to_text(const Settings& s) {
         if (!n.sasl_user.empty()) kv("sasl_user", n.sasl_user);
         if (!n.sasl_password.empty()) kv("sasl_password", n.sasl_password);
         if (n.quit_message != NetworkConfig{}.quit_message) kv("quit_message", n.quit_message);
+        if (!n.bouncer.empty()) kv("bouncer", n.bouncer);
         for (const std::string& a : n.autojoin) kv("autojoin", a);
         for (const std::string& c : n.commands) kv("command", c);
     }
@@ -182,6 +183,7 @@ Settings from_text(std::string_view text) {
                 else if (k == "sasl_user") n.sasl_user = v;
                 else if (k == "sasl_password") n.sasl_password = v;
                 else if (k == "quit_message") n.quit_message = v;
+                else if (k == "bouncer") n.bouncer = v;
                 else if (k == "autojoin") n.autojoin.emplace_back(v);
                 else if (k == "command") n.commands.emplace_back(v);
                 break;

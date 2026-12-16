@@ -776,7 +776,10 @@ inline const std::vector<Scene>& scenes() {
         {"about", {380, 400}, "About ircpp"},
         {"about-credits", {380, 400}, "About ircpp: Credits"},
         {"about-license", {380, 400}, "About ircpp: License"},
-        {"bouncer-connect", {520, 590}, "Connect to a Bouncer"},
+        {"stay-online", {540, 620}, "Stay online: the choices, your bouncers"},
+        {"stay-online-login", {540, 620}, "Stay online: your bouncer, checked"},
+        {"stay-online-networks", {540, 620}, "Stay online: which networks"},
+        {"stay-online-ergo", {540, 620}, "Stay online: keep me online on my network"},
         {"message", {420, 160}, "a message dialog"},
         {"confirm", {420, 150}, "a confirm dialog (destructive)"},
         {"main-sidetabs", {960, 600}, "tabs down the left side"},
@@ -1017,10 +1020,34 @@ inline Node scene_view(const Ui& u, const State& st, std::string_view name) {
     if (name == "ignore-list") return ignore_list(u, st.ignores, 0, {12, 4, 1, 3, 0});
     if (name == "about") return about(u);
     if (name == "about-credits") return about(u, 1);
-    if (name == "bouncer-connect") {
-        BouncerForm f{0, "bnc.example.net:6697", "ayush", "hunter2", "libera", true, {}, {}};
-        f.entries[1].focused = true;
-        return bouncer_connect(u, f);
+    if (name.starts_with("stay-online")) {
+        StayOnline so;
+        so.mine = {{"bnc.example.org:6697", {"Libera.Chat (bouncer)", "OFTC (bouncer)"}, 2, false}};
+        so.host = "bnc.example.org";
+        so.user = "ayush";
+        so.password = "hunter2";
+        so.kind = "soju";
+        if (name == "stay-online-login") {
+            so.step = 1;
+            so.status = BncStatus::ok;
+            so.status_text = "That's soju, and the password is right. It's on 1 network: Libera.Chat.";
+            so.can_next = true;
+        }
+        if (name == "stay-online-networks") {
+            so.step = 2;
+            so.nets = {{"Libera.Chat", "", true, true}, {"OFTC", "irc.oftc.net", false, true}, {"EFnet", "irc.efnet.org", false, false},
+                       {"IRCnet", "open.ircnet.net", false, false}, {"Rizon", "irc.rizon.net", false, false}};
+        }
+        if (name == "stay-online-ergo") {
+            so.step = 3;
+            so.pnets = {"Libera.Chat", "Ergo", "OFTC"};
+            so.pnet = 1;
+            so.account = "ayush";
+            so.pstatus = BncStatus::ok;
+            so.pstatus_text = "This network can keep you online. Give your account on it and Connect.";
+        }
+        std::array<EntryOpts, 7> e{};
+        return stay_online(u, so, e);
     }
     if (name == "about-license") { static ScrollState sc; return about(u, 2, &sc); }
     if (name == "message")

@@ -243,14 +243,17 @@ inline void commit_cell(Model& m) {
     if (p.edit.row < 0 || p.edit.row >= static_cast<int>(rows.size())) return {};
     return rows[static_cast<std::size_t>(p.edit.row)].value;
 }
-/// Connect to a Bouncer's entry with the caret.
+/// Stay online's entry with the caret.
 [[nodiscard]] inline std::string* bnc_slot(Model& m) {
-    BouncerSetup& b = m.tools.bnc;
-    switch (b.row) {
-        case 0: return &b.host;
-        case 1: return &b.user;
-        case 2: return &b.password;
-        case 3: return &b.network;
+    ui::StayOnline& v = m.tools.bnc.v;
+    switch (m.tools.bnc.row) {
+        case 0: return &v.host;
+        case 1: return &v.user;
+        case 2: return &v.password;
+        case 3: return &v.other_host;
+        case 4: return &v.other_name;
+        case 5: return &v.account;
+        case 6: return &v.ppass;
         default: return nullptr;
     }
 }

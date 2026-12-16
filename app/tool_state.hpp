@@ -7,11 +7,13 @@
 // friends ...) or, for its own controls, from ToolsState.
 
 #include <ircpp/core/model.hpp>
+#include <ircpp/net/link.hpp>
 #include <ircpp/ui.hpp>
 
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -50,14 +52,28 @@ struct MessageState {
     std::string title, text;
 };
 
-/// "Connect to a Bouncer": what kind, where, who.
+/// "Stay online": the window's view, which entry has the caret, and the
+/// check that's talking to a bouncer (or a network) right now.
 struct BouncerSetup {
-    int         kind = 0;          ///< 0 soju, 1 ZNC, 2 another bouncer
-    std::string host;              ///< "bnc.example.net" or "bnc.example.net:6697"
-    std::string user, password, network;
-    bool        tls = true;
-    int         row = -1;          ///< the entry with the caret (0 host, 1 user, 2 password, 3 network)
-    std::string error;             ///< what's missing, after Connect
+    ui::StayOnline v{};
+    int row = -1;                  ///< the entry with the caret ("bnc-entry" i)
+    enum class Goal : std::uint8_t { none, login, persist, add } goal = Goal::none;
+    int gen = 0;                   ///< the probe's generation (its subscription's key)
+    std::shared_ptr<net::Link> link;
+    core::Time started{}, edited{}, last_line{};
+    bool dirty = false;            ///< typed since the last check
+    std::string sig;               ///< what the last check was for
+    // what the probe has seen
+    bool soju = false, znc = false, persist = false;
+    bool welcomed = false, listing = false, done = false;
+    std::string batch;             ///< soju's bouncer-networks batch
+    std::vector<std::string> found;    ///< networks the bouncer is on
+    std::vector<std::string> todo;     ///< lines to send once in (BOUNCER ADDNETWORK ...)
+    std::size_t answered = 0;
+    std::vector<std::string> add_errors;
+    int znc_borders = 0;
+    std::string probe_nick;
+    std::string why;               ///< why the last probe failed
 };
 
 /// One protocol line, for the Raw Log.
@@ -130,7 +146,7 @@ struct ToolsState {
 
     // written by the views: the caret positions of the tools' entries
     mutable std::vector<float> jump_xs, prompt_xs, cl_xs, pref_xs, te_xs, el_xs;
-    mutable std::array<std::vector<float>, 4> bnc_xs{};
+    mutable std::array<std::vector<float>, 7> bnc_xs{};
 };
 
 }  // namespace ircpp::app

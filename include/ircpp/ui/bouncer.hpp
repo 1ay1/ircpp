@@ -357,77 +357,288 @@ struct BouncerWindowState {
             | gap(8) | pad(12) | fill_both() | bg(k.bg)).build();
 }
 
-// ── Connect to a Bouncer ──────────────────────────────────────────────────────
+// ── Stay online ──────────────────────────────────────────────────────────────
+//
+// One window for staying in your channels while ircpp is closed:
+//
+//   0 choose      your bouncers (if any), then: I have a bouncer / Keep me
+//                 online on my network / What's a bouncer?
+//   1 bouncer     address, user, password; checked as you type (soju? ZNC?
+//                 the password right? a certificate to trust?)
+//   2 networks    what the bouncer is on, popular networks to add (soju),
+//                 another one by address
+//   3 network     keep me online on a network that can (Ergo): which, the
+//                 account, its password; checked when picked
+//   4 explain     what a bouncer is, where to get one
 
-/// What the bouncer form shows.
-struct BouncerForm {
-    int kind = 0;                         ///< 0 soju, 1 ZNC, 2 another bouncer
-    std::string host, user, password, network;
-    bool tls = true;
-    std::string error;
-    std::array<EntryOpts, 4> entries{};   ///< the caret and its positions, per entry
+/// A network on the networks page.
+struct BncNet {
+    std::string name, host;
+    bool on_bouncer = false;   ///< the bouncer has it already
+    bool chosen = false;       ///< get an entry (and, if new, have the bouncer join it)
 };
 
-/// How a bouncer of `kind` will be logged into, in words.
-[[nodiscard]] inline std::string bouncer_login_note(int kind, std::string_view user, std::string_view network) {
-    const std::string who = user.empty() ? std::string{"you"} : std::string{user};
-    const std::string net = network.empty() ? std::string{} : "/" + std::string{network};
-    switch (kind) {
-        case 0: return "Signs in with SASL as " + who + net + ". Leave Network empty to see every network soju keeps for you.";
-        case 1: return "Sends PASS " + who + net + ":\u2022\u2022\u2022\u2022 \u2014 ZNC picks the network from it.";
-        default: return "Sends the password with PASS, as most bouncers expect.";
-    }
-}
+/// A bouncer already set up (Network List entries that go through it).
+struct BncMine {
+    std::string host;                 ///< host:port
+    std::vector<std::string> nets;    ///< its entries
+    int online = 0;                   ///< how many of them are connected
+    bool forget_armed = false;        ///< Forget pressed once
+};
 
-/// "Connect to a Bouncer": the kind as a segmented control ("bnc-kind"
-/// 0..2), the address, TLS ("bnc-tls"), the login (entries "bnc-entry"
-/// 0..3: address, user, password, network), then Cancel / Add and Connect
-/// ("bnc-btn" 0, 1).
-[[nodiscard]] inline Node bouncer_connect(const Ui& u, const BouncerForm& f) {
+enum class BncStatus { none, wait, ok, no };
+
+/// Everything the window shows.
+struct StayOnline {
+    int step = 0;
+    std::string host, user, password, other_host, other_name, account, ppass;
+    BncStatus status = BncStatus::none;
+    std::string status_text;
+    bool cert_bad = false, trust = false;
+    bool can_next = false;       ///< step 1: checked and good
+    bool busy = false;           ///< step 2: adding networks on the bouncer
+    std::string kind;            ///< "soju" / "znc" once checked
+    std::vector<BncNet> nets;
+    std::vector<std::string> pnets;   ///< step 3: the Network List
+    int pnet = -1;
+    BncStatus pstatus = BncStatus::none;
+    std::string pstatus_text;
+    std::vector<BncMine> mine;
+};
+
+/// The window's parts: choices "so-choice" 0..2, buttons "so-btn" (0 Back,
+/// 1 Cancel, 2 Next/Connect), entries "bnc-entry" 0..6 (address, user,
+/// password, another host, its name, account, account password), the
+/// trust switch "so-trust", network switches "so-net" i, networks to keep
+/// online "so-pnet" i, links "so-link" i, your bouncers "so-mine-c" i
+/// (Connect) and "so-mine-f" i (Forget).
+[[nodiscard]] inline Node stay_online(const Ui& u, const StayOnline& s, const std::array<EntryOpts, 7>& entries) {
     const Look& L = u.L;
     const Chrome& k = L.ui;
     const Rgb dim = k.fg.fade(0.6f);
     const float small = std::round(L.ui_size * 0.88f);
     const Rgb card_bg = L.gtk2() ? k.base : paint::raised(L);
     const Rgb rule = L.modern() ? paint::hair(L, 0.08f) : k.borders.fade(0.5f);
+    const Rgb ok_ink = L.dark ? hex(0x4cc38a) : hex(0x1f8a4c);
+    const auto card = [&](std::vector<Node> rows) {
+        std::vector<Node> out;
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            if (i > 0) out.push_back((h(box() | height(1) | grow() | bg(rule)) | pad(0, 0, 0, 14) | fill_width()).build());
+            out.push_back(std::move(rows[i]));
+        }
+        return (v_list(std::move(out)) | fill_width() | radius(L.modern() ? 10.0f : L.skin->radius) | bg(card_bg)
+                | border(1, L.modern() ? paint::hair(L, 0.1f) : k.borders) | clip).build();
+    };
+    const auto para = [&](std::string_view t, Rgb ink) { return Node(text_owned(std::string{t}) | font(L.ui_size) | fg(ink) | wrap_text); };
     const auto ent = [&](int i, const std::string& v, std::string ph, bool password = false) {
-        EntryOpts o = f.entries[static_cast<std::size_t>(i)];
+        EntryOpts o = entries[static_cast<std::size_t>(i)];
         o.placeholder = std::move(ph);
         o.password = password;
-        o.width = 240;
+        o.width = 250;
         return entry(u, "bnc-entry", v, o, static_cast<std::size_t>(i));
     };
-    std::vector<Node> rows;
-    const auto row = [&](std::string_view label_, Node control) {
-        if (!rows.empty()) rows.push_back((h(box() | height(1) | grow() | bg(rule)) | pad(0, 0, 0, 14) | fill_width()).build());
-        rows.push_back((h(label_c(u, label_, k.fg) | grow(1, 1) | min_size(0, 0), node(std::move(control)))
-                        | gap(16) | align(Align::center) | pad(8, 14) | min_size(0, 46) | fill_width()).build());
+    const auto form_row = [&](std::string_view label_, Node control) {
+        return (h(label_c(u, label_, k.fg) | grow(1, 1) | min_size(0, 0), node(std::move(control)))
+                | gap(16) | align(Align::center) | pad(8, 14) | min_size(0, 46) | fill_width()).build();
     };
-    row("Address", ent(0, f.host, "bnc.example.net:6697"));
-    row("Secure connection (TLS)", switch_(u, "bnc-tls", f.tls));
-    row("Username", ent(1, f.user, "your bouncer login"));
-    row("Password", ent(2, f.password, "", true));
-    if (f.kind != 2) row("Network", ent(3, f.network, f.kind == 0 ? "optional, e.g. libera" : "e.g. libera"));
-    Node card = (v_list(std::move(rows)) | fill_width() | radius(L.modern() ? 10.0f : L.skin->radius) | bg(card_bg)
-                 | border(1, L.modern() ? paint::hair(L, 0.1f) : k.borders) | clip).build();
+    // a status line: a coloured mark and what it says
+    const auto status = [&](BncStatus st, const std::string& t) {
+        if (st == BncStatus::none || t.empty()) return gap_box(0, 0);
+        const Rgb ink = st == BncStatus::ok ? ok_ink : st == BncStatus::no ? k.destructive : dim;
+        const char* mark = st == BncStatus::ok ? "\u2713" : st == BncStatus::no ? "\u2715" : "\u2026";
+        return (h(h(text_owned(mark) | font(L.ui_size) | bold | fg(ink)) | center | size(20, 20) | pill | bg(ink.fade(0.14f)),
+                  text_owned(t) | font(L.ui_size) | fg(st == BncStatus::wait ? dim : k.fg) | wrap_text | grow(1, 1) | min_size(0, 0))
+                | gap(10) | align(Align::start) | pad(10, 12) | radius(8) | bg(ink.fade(0.07f)) | fill_width()).build();
+    };
+    const auto heading = [&](std::string_view t, std::string_view sub) {
+        return (h(node(logo(44)),
+                  v(text_owned(std::string{t}) | font(L.ui_size * 1.3f) | bold | fg(k.fg),
+                    text_owned(std::string{sub}) | font(small) | fg(dim) | wrap_text)
+                      | gap(3) | grow(1, 1) | min_size(0, 0))
+                | gap(12) | align(Align::center) | fill_width()).build();
+    };
+    const auto section = [&](std::string_view t) {
+        return Node(text_owned(std::string{t}) | font(small) | bold | fg(dim) | margin(4, 0, 0, 4));
+    };
 
-    Node head = (h(node(logo(44)),
-                   v(text<"Connect to a bouncer"> | font(L.ui_size * 1.3f) | bold | fg(k.fg),
-                     text<"A bouncer stays on IRC for you, so nothing is missed while you're away."> | font(small) | fg(dim) | wrap_text)
-                       | gap(3) | grow(1, 1) | min_size(0, 0))
-                 | gap(12) | align(Align::center) | fill_width()).build();
     std::vector<Node> col;
-    col.push_back(std::move(head));
-    col.push_back((h(node(notebook_tabs(u, "bnc-kind", {"soju", "ZNC", "Other"}, static_cast<std::size_t>(f.kind)))) | fill_width()).build());
-    col.push_back(std::move(card));
-    col.push_back(Node(text_owned(bouncer_login_note(f.kind, f.user, f.network)) | font(small) | fg(dim) | wrap_text | margin(0, 4)));
-    if (!f.error.empty())
-        col.push_back(Node(text_owned(f.error) | font(small) | bold | fg(k.destructive) | wrap_text | margin(0, 4)));
-    col.push_back(spacer());
-    col.push_back((h(spacer(), node(button(u, "bnc-btn", "Cancel", {.min_width = 88}, 0)),
-                     node(button(u, "bnc-btn", "Add and Connect", {.is_default = true, .min_width = 130}, 1)))
-                   | gap(8) | fill_width()).build());
-    return (v_list(std::move(col), 12) | pad(18, 20) | fill_both() | bg(k.bg)).build();
+    std::vector<Node> buttons;
+    const auto btn = [&](std::string_view t, std::size_t i, bool dflt = false, bool sensitive = true) {
+        buttons.push_back(button(u, "so-btn", t, {.is_default = dflt, .sensitive = sensitive, .min_width = 88}, i));
+    };
+    switch (s.step) {
+        case 0: {
+            col.push_back(heading("Stay in your channels", "IRC only gives you the messages sent while you're connected. "
+                                                          "Something has to stay connected for you when ircpp is closed."));
+            if (!s.mine.empty()) {
+                col.push_back(section("Your bouncers"));
+                std::vector<Node> rows;
+                for (std::size_t i = 0; i < s.mine.size(); ++i) {
+                    const BncMine& b = s.mine[i];
+                    std::string nets;
+                    for (const auto& n : b.nets) nets += (nets.empty() ? "" : ", ") + n;
+                    const bool on = b.online > 0;
+                    rows.push_back((h(h(box() | size(8, 8) | pill | bg(on ? ok_ink : k.fg.fade(0.3f))) | center | size(14, 14),
+                                      v(label_c(u, b.host, k.fg) | bold,
+                                        text_owned(std::format("{} \u00b7 {}", on ? std::format("{} of {} connected", b.online, b.nets.size())
+                                                                                  : std::string{"not connected"}, nets))
+                                            | font(small) | fg(dim) | ellipsis)
+                                          | gap(2) | grow(1, 1) | min_size(0, 0),
+                                      node(button(u, "so-mine-c", on ? "Disconnect" : "Connect", {.min_width = 0}, i)),
+                                      node(button(u, "so-mine-f", b.forget_armed ? "Forget, sure?" : "Forget",
+                                                  {.destructive = b.forget_armed, .min_width = 0}, i)))
+                                    | gap(10) | align(Align::center) | pad(10, 14) | fill_width()).build());
+                }
+                col.push_back(card(std::move(rows)));
+                col.push_back(section("Add another"));
+            }
+            const auto choice = [&](std::size_t i, std::string_view glyph, std::string_view title, std::string_view what) {
+                const bool hov = u.hov("so-choice", i);
+                Node c = (h(h(text_owned(std::string{glyph}) | font(L.ui_size * 1.2f) | bold | fg(k.selected_bg)) | center | size(36, 36)
+                              | radius(10) | bg(k.selected_bg.fade(0.12f)),
+                            v(label_c(u, title, k.fg) | bold, text_owned(std::string{what}) | font(small) | fg(dim) | wrap_text)
+                                | gap(3) | grow(1, 1) | min_size(0, 0),
+                            node(chevron('r', k.fg.fade(0.45f), 14)))
+                          | gap(12) | align(Align::center) | pad(12, 14) | fill_width()
+                          | bg(hov ? k.fg.fade(0.04f) : card_bg.fade(0.0f))).build();
+                c.style().id = node_id("so-choice", i);
+                c.style().cursor = CursorShape::arrow;
+                return c;
+            };
+            std::vector<Node> choices;
+            choices.push_back(choice(0, "\u21c4", "I have a bouncer",
+                                     "soju or ZNC, on a server, a friend's, or a service. You'll need its address and your login."));
+            choices.push_back(choice(1, "\u221e", "Keep me online on my network",
+                                     "Some networks (ones running Ergo) keep you connected themselves. Needs an account there."));
+            choices.push_back(choice(2, "?", "What's a bouncer?", "How it works, and how to get one."));
+            col.push_back(card(std::move(choices)));
+            btn("Close", 1, true);
+            break;
+        }
+        case 1: {
+            col.push_back(heading("Your bouncer", "Its address, and your user name and password on the bouncer (not on the network)."));
+            col.push_back(card({form_row("Address", ent(0, s.host, "bnc.example.org:6697")),
+                                form_row("User name", ent(1, s.user, "your bouncer login")),
+                                form_row("Password", ent(2, s.password, "", true))}));
+            col.push_back(Node(text_owned("Encrypted (TLS) unless you write irc:// in front or use port 6667. Checked as you type.")
+                               | font(small) | fg(dim) | wrap_text | margin(0, 4)));
+            col.push_back(status(s.status, s.status_text));
+            if (s.cert_bad)
+                col.push_back(card({form_row("It's mine: trust this certificate", switch_(u, "so-trust", s.trust))}));
+            btn("Back", 0);
+            btn("Cancel", 1);
+            btn("Next", 2, true, s.can_next);
+            break;
+        }
+        case 2: {
+            const bool soju = s.kind == "soju";
+            col.push_back(heading("Which networks should it stay on?",
+                                  soju ? "The ticked ones get an entry in your Network List. New ones are added on the bouncer."
+                                       : "The ticked ones get an entry in your Network List. Add networks on ZNC with *controlpanel."));
+            std::vector<Node> on, add;
+            for (std::size_t i = 0; i < s.nets.size(); ++i) {
+                const BncNet& n = s.nets[i];
+                Node r = (h(v(label_c(u, n.name, k.fg), text_owned(n.on_bouncer ? std::string{"on your bouncer"} : n.host)
+                                                          | font(small) | fg(n.on_bouncer ? ok_ink : dim))
+                                | gap(2) | grow(1, 1) | min_size(0, 0),
+                              node(switch_(u, "so-net", n.chosen, !s.busy, i)))
+                          | gap(12) | align(Align::center) | pad(8, 14) | min_size(0, 46) | fill_width()).build();
+                (n.on_bouncer ? on : add).push_back(std::move(r));
+            }
+            // the page can be long: it scrolls
+            std::vector<Node> inner;
+            if (!on.empty()) { inner.push_back(section("On your bouncer")); inner.push_back(card(std::move(on))); }
+            if (!add.empty()) { inner.push_back(section("Add")); inner.push_back(card(std::move(add))); }
+            if (soju) {
+                inner.push_back(section("Another one"));
+                inner.push_back(card({form_row("Address", ent(3, s.other_host, "irc.example.org")),
+                                      form_row("Its name", ent(4, s.other_name, "e.g. work"))}));
+            }
+            if (on.empty() && add.empty() && !soju)
+                inner.push_back(para("Your ZNC has no networks yet. Add one on it (/msg *controlpanel AddNetwork), or connect to it as it is.", dim));
+            const ScrollState* sc = u.scroll_for("so-nets");
+            Node list = (v_list(std::move(inner), 8) | fill_width()).build();
+            if (sc != nullptr) {
+                Node area = (v(node(std::move(list))) | align(Align::start) | scroll(*sc) | grow(1, 1) | min_size(0, 0) | clip).build();
+                area.style().id = node_id("so-nets-area");
+                list = (z(node(std::move(area)) | size(pct(100), pct(100)), node(vscroll_indicator(u, *sc, k.fg, {})))
+                        | grow(1, 1) | min_size(0, 0) | fill_width()).build();
+            }
+            col.push_back(std::move(list));
+            col.push_back(status(s.status, s.status_text));
+            btn("Back", 0, false, !s.busy);
+            btn("Cancel", 1);
+            btn(s.busy ? "Connecting\u2026" : "Connect", 2, true, !s.busy);
+            break;
+        }
+        case 3: {
+            col.push_back(heading("Keep me online on my network",
+                                  "Networks running Ergo can stay connected for you when you're logged in to your account."));
+            col.push_back(section("Network"));
+            std::vector<Node> rows;
+            for (std::size_t i = 0; i < s.pnets.size(); ++i) {
+                const bool sel = static_cast<int>(i) == s.pnet, hov = u.hov("so-pnet", i);
+                Node r = (h(label_c(u, s.pnets[i], sel ? k.selected_fg : k.fg) | grow(1, 1) | min_size(0, 0),
+                            sel ? Node(text<"\u2713"> | font(L.ui_size) | bold | fg(k.selected_fg)) : gap_box(0, 0))
+                          | align(Align::center) | pad(0, 14) | height(36) | fill_width()
+                          | bg(sel ? k.selected_bg : hov ? k.fg.fade(0.05f) : card_bg.fade(0.0f))).build();
+                r.style().id = node_id("so-pnet", i);
+                r.style().cursor = CursorShape::arrow;
+                rows.push_back(std::move(r));
+            }
+            if (rows.empty()) rows.push_back((h(para("Your Network List is empty: add the network there first.", dim)) | pad(10, 14)).build());
+            const ScrollState* sc = u.scroll_for("so-pnets");
+            Node list = card(std::move(rows));
+            if (sc != nullptr && s.pnets.size() > 5) {
+                Node area = (v(node(std::move(list))) | align(Align::start) | scroll(*sc) | height(5 * 37.0f) | fill_width() | clip).build();
+                area.style().id = node_id("so-pnets-area");
+                list = std::move(area);
+            }
+            col.push_back(std::move(list));
+            col.push_back(status(s.pstatus, s.pstatus_text));
+            col.push_back(card({form_row("Your account", ent(5, s.account, "your NickServ account")),
+                                form_row("Password", ent(6, s.ppass, "", true))}));
+            col.push_back(Node(text_owned("No account yet? Connect, then /msg NickServ REGISTER <password> <email>.")
+                               | font(small) | fg(dim) | wrap_text | margin(0, 4)));
+            btn("Back", 0);
+            btn("Cancel", 1);
+            btn("Connect", 2, true, s.pstatus == BncStatus::ok && !s.account.empty() && !s.ppass.empty());
+            break;
+        }
+        default: {
+            col.push_back(heading("What's a bouncer?", "A small program that stays on IRC for you."));
+            col.push_back(card({(v(para("IRC only gives messages to people who are connected right then. When your computer is off or "
+                                        "asleep, you're not in your channels, and what's said there is gone for you.", k.fg),
+                                   para("A bouncer runs on a computer that's always on: a small server, a Raspberry Pi, a home router. "
+                                        "It stays in your channels and keeps what you missed. ircpp connects to the bouncer instead of "
+                                        "the network, and you get it all when you come back, on your phone too.", k.fg),
+                                   para("soju is the easiest to run, ZNC the most used. Some communities and services give out bouncer "
+                                        "accounts. And networks running Ergo can keep you online themselves, with just an account.", k.fg))
+                                 | gap(10) | pad(14) | fill_width()).build()}));
+            std::vector<Node> links;
+            const char* names[] = {"soju.im", "wiki.znc.in", "ergo.chat"};
+            for (std::size_t i = 0; i < 3; ++i) {
+                const bool hot = u.hov("so-link", i);
+                Node l = hot ? Node(text_owned(names[i]) | font(L.ui_size) | fg(k.selected_bg) | underline)
+                             : Node(text_owned(names[i]) | font(L.ui_size) | fg(k.selected_bg));
+                Node w = (h(node(std::move(l))) | pad(3, 6) | radius(5) | bg(hot ? k.selected_bg.fade(0.1f) : k.bg.fade(0.0f))).build();
+                w.style().id = node_id("so-link", i);
+                w.style().cursor = CursorShape::pointer;
+                links.push_back(std::move(w));
+            }
+            col.push_back((h_list(std::move(links), 8) | fill_width()).build());
+            btn("Back", 0, true);
+            break;
+        }
+    }
+    // the step's content scrolls on page 2; elsewhere it's short enough
+    Node body = (v_list(std::move(col), 12) | grow(1, 1) | min_size(0, 0) | fill_width()).build();
+    std::vector<Node> bar;
+    bar.push_back(spacer());
+    for (Node& b : buttons) bar.push_back(std::move(b));
+    return (v(node(std::move(body)),
+              h_list(std::move(bar), 8) | margin(12, 0, 0, 0) | fill_width())
+            | pad(18, 20) | fill_both() | bg(k.bg)).build();
 }
 
 }  // namespace ircpp::ui

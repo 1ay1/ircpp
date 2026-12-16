@@ -70,10 +70,26 @@ Settings and networks are saved in
   the message layout, joins/parts and nick changes, the marker line, command
   suggestions, scrollback, link collecting, desktop notifications, extra
   highlight words. The self-check flips every one and checks it took effect.
-- **Connect to a Bouncer** (ircpp menu, or Bouncer… in Networks): soju, ZNC or
-  another bouncer, address (with :port), TLS, username, password and network;
-  it says how it will log in (SASL user/network for soju, PASS
-  user/network:password for ZNC), saves the network and connects
+- **Stay Online** (ircpp menu, or Bouncer… in Networks), one window to stay in
+  your channels while ircpp is closed:
+  - **Your bouncers**: each bouncer you use, how many of its networks are
+    connected, Connect/Disconnect and Forget (press twice)
+  - **I have a bouncer**: address (`host`, `host:port`, `irc://` for plain
+    text), user name and password, *checked as you type* on a connection of
+    its own: "That's soju, and the password is right. It's on 2 networks: …",
+    or ZNC, a wrong password, nothing answering, no TLS on that port, a plain
+    IRC server, an Ergo network, or a certificate it can't check (with "It's
+    mine: trust this certificate")
+  - **Which networks**: the ones the bouncer is on, popular networks to add
+    (soju adds them with `BOUNCER ADDNETWORK` before connecting), or another
+    by address. Each gets a Network List entry that logs in as
+    `user/network` (SASL on soju, `PASS user/network:password` on ZNC); a
+    direct entry for the same network stops connecting at startup, so you're
+    not there twice
+  - **Keep me online on my network**: checks the network can
+    (`draft/persistence`, Ergo), logs in with your account and asks NickServ
+    to keep you on
+  - **What's a bouncer?**, with links to soju, ZNC and Ergo
 - the menus keep to what people use: **Window** has Find (Ctrl+F, Ctrl+G /
   Ctrl+Shift+G), Jump To (Ctrl+J), Mentions, Links and Clear Text; a tab's
   right-click menu has the rest where it belongs: the **Ban List** and "Join on
@@ -90,9 +106,9 @@ Settings and networks are saved in
     Credits and the License)
 
 The menus keep to what most people use. The older power-user windows (text
-event formats, user commands, auto replace, CTCP replies, the character chart,
-the bouncer wizard) are still in the code and the gallery, but no longer in the
-menus.
+event formats, user commands, auto replace, CTCP replies, the character chart)
+are still in the code and the gallery, but no longer in the menus. Running a
+soju of your own on this computer isn't done yet.
 
 Not done yet: DCC, plugins, sounds, more than one server per network, logging
 to disk.

@@ -90,6 +90,8 @@ struct Unhover    { nav::Area area; int i; };       ///< left it
 enum class Bar : std::uint8_t { chat, users, tree, list };
 struct ScrollTree { float dy; };
 struct ScrollList { std::uint64_t area; float dy; };   ///< the wheel over a tool window's list
+struct BncProbe   { int gen; net::Event event; };       ///< Stay online's check, talking
+struct BncTick    {};                                  ///< Stay online's clock
 struct CmdPick    { int i; };                          ///< a click on the "/" command list
 struct BarPress   { Bar bar; ScrollPart part; float y; std::uint64_t list = 0; };   ///< list: a tool list's id (Bar::list)
 struct BarDrag    { Bar bar; ScrollPart part; float travel; std::uint64_t list = 0; };
@@ -120,7 +122,7 @@ using Msg = std::variant<msg::Net, msg::Second, msg::FocusRow, msg::FoldRow, msg
                          msg::Unhover, msg::BarPress, msg::BarDrag, msg::InputPress, msg::InputDrag, msg::Blink,
                          msg::LinkHover, msg::OpenLink, msg::LinkMenu, msg::InputMenu, msg::WindowFocus, msg::ScrollTree,
                          msg::FieldPress, msg::FieldDrag, msg::OpenTool, msg::CloseTool, msg::ToolHit, msg::ScrollList,
-                         msg::CmdPick>;
+                         msg::CmdPick, msg::BncProbe, msg::BncTick>;
 
 // ── the model ───────────────────────────────────────────────────────────
 

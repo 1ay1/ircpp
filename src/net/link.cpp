@@ -149,12 +149,13 @@ private:
             case SSL_ERROR_ZERO_RETURN: return Io::closed;
             default: {
                 const unsigned long e = ERR_get_error();
-                if (e != 0) {
+                // the certificate first: OpenSSL's own text ("certificate verify failed") says less
+                if (const long v = SSL_get_verify_result(ssl_); v != X509_V_OK && (SSL_get_verify_mode(ssl_) & SSL_VERIFY_PEER) != 0) {
+                    err = std::format("TLS: certificate rejected ({})", X509_verify_cert_error_string(v));
+                } else if (e != 0) {
                     char buf[256];
                     ERR_error_string_n(e, buf, sizeof buf);
                     err = std::format("TLS: {}", buf);
-                } else if (const long v = SSL_get_verify_result(ssl_); v != X509_V_OK) {
-                    err = std::format("TLS: certificate rejected ({})", X509_verify_cert_error_string(v));
                 } else {
                     err = r == 0 ? "connection reset" : "TLS: " + errno_text();
                 }

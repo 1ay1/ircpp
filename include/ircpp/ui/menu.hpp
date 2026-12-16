@@ -101,7 +101,7 @@ inline std::string acc(const MenuState& s, std::string_view k) {
     std::vector<Menu> menus{
         {"_ircpp", {
             it("_Networks\u2026", a("Ctrl+S")),
-            it("Connect to a _Bouncer\u2026"),
+            it("Stay _Online (Bouncer)\u2026"),
             it("_Settings\u2026", a("Ctrl+,")),
             E::sep(),
             it("_Close Tab", a("Ctrl+W")),

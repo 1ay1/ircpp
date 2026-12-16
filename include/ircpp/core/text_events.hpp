@@ -34,6 +34,13 @@ enum class Ev : std::uint8_t {
 
 inline constexpr std::size_t event_count = static_cast<std::size_t>(Ev::count_);
 
+/// The channel's metadata: someone came, went, changed name or set a mode.
+/// The chat can fold runs of these into one quiet line.
+[[nodiscard]] constexpr bool is_meta(Ev e) noexcept {
+    return e == Ev::join || e == Ev::part || e == Ev::part_reason || e == Ev::quit || e == Ev::change_nick
+        || e == Ev::chan_mode;
+}
+
 struct EventFormat {
     std::string name, format;
     std::vector<std::string> args;   ///< what $1, $2 ... are, for the editor

@@ -44,6 +44,7 @@ struct Line {
     // IRCv3: what the message carried
     std::string msgid;           ///< its id (message-tags): what replies and reactions point at
     std::string nick;            ///< who sent it
+    std::string arg;             ///< a nick change's new nick, a mode change's modes
     std::string reply_to;        ///< the msgid it answers (+draft/reply)
     std::vector<Reaction> reactions;   ///< +draft/react on it
     bool        redacted = false;   ///< deleted by its author (or an op)

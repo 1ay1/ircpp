@@ -97,8 +97,12 @@ Settings and networks are saved in
   channels with keys, connect commands, identity and password, auto-connect
 - the chat in two layouts (Settings → Chat → Message layout, or View → Classic
   Chat Layout): **Modern** is a stream: each sender's messages hang off a thin
-  rail in their colour under their nick (with op/voice/bot badges), every line
-  has its time at the right, joins, parts and other events are quiet lines
+  rail in their colour under their nick (with op/voice/bot badges and the
+  time beside it; a pause of five minutes starts a new group), joins, parts,
+  nick and mode changes fold into one quiet line ("→ ivan joined · ← erin
+  left · oscar joined and left · frank is now frankie") that opens with a
+  click and never lights up a tab (Settings → Chat → Joins, parts and modes:
+  Fold, Show or Hide), other events are quiet lines
   with a mark on the rail, days a centred label, the marker a NEW line; no
   avatars. **Classic** keeps the IRC columns
 - **Settings** (Ctrl+,): three pages of cards (Appearance, Chat, Notifications)

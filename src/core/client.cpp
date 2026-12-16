@@ -332,6 +332,12 @@ void Client::print(Session& s, Ev ev, std::vector<std::string> args, Time at, Ac
         else if (const auto r2 = current_->tag("+reply")) line.reply_to = *r2;
         line.bot = current_->tag("bot").has_value() || current_->tag("draft/bot").has_value();
     }
+    if (is_meta(ev)) {
+        // who it was about, and what changed, for a folded summary
+        if (!args.empty()) line.nick = args[0];
+        if ((ev == Ev::change_nick || ev == Ev::chan_mode) && args.size() > 1) line.arg = args[1];
+        if (quiet_meta) act = Activity::none;
+    }
     if (history_) {
         // a CHATHISTORY batch: kept aside, merged in order when it ends
         line.history = true;

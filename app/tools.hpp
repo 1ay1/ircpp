@@ -300,9 +300,18 @@ inline void apply_prefs(Model& m) {
     m.client.send_typing = pref_on(m, "Chat", "Let others see when I'm typing", true);
     m.client.fetch_history = pref_on(m, "Chat", "Fetch what I missed", true);
     m.client.muted.clear();
-    if (!pref_on(m, "Chat", "Show joins and parts", true))
-        m.client.muted.insert(m.client.muted.end(), {core::Ev::join, core::Ev::part, core::Ev::part_reason, core::Ev::quit});
-    if (!pref_on(m, "Chat", "Show nick changes", true)) m.client.muted.push_back(core::Ev::change_nick);
+    // joins, parts, nick and mode changes: folded to one quiet line (the
+    // default), each shown, or hidden; an older "Show joins and parts" off hides
+    const std::string meta = pref(m, "Chat", "Joins, parts and modes")
+        .value_or(pref_on(m, "Chat", "Show joins and parts", true) ? "Fold" : "Hide");
+    if (meta == "Hide")
+        m.client.muted.insert(m.client.muted.end(), {core::Ev::join, core::Ev::part, core::Ev::part_reason, core::Ev::quit,
+                                                     core::Ev::change_nick, core::Ev::chan_mode});
+    m.client.quiet_meta = meta != "Show";
+    if (const bool fold = meta == "Fold"; fold != m.synced.fold_meta) {
+        m.synced.fold_meta = fold;
+        m.synced.edit_rev = ~0ull;   // lay the chat out again
+    }
     m.client.scrollback = static_cast<std::size_t>(std::clamp(pref_int(m, "Chat", "Scrollback", 2000), 100, 100000));
     m.client.grab_urls = pref_on(m, "Chat", "Collect links", true);
     // Notifications

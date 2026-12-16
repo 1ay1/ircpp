@@ -50,6 +50,10 @@ struct ChatLine {
     std::vector<ChatReaction> reactions;
     bool bot = false;
     bool mine = false;                ///< you sent it
+    /// a folded run of joins, parts, nick and mode changes: how many lines
+    /// it stands for (0: an ordinary line), and whether they're shown under it
+    int fold = 0;
+    bool fold_open = false;
 };
 
 /// The byte offset of codepoint `cp` in `s` (its size past the end).
@@ -405,6 +409,7 @@ struct LineShape {
 
 [[nodiscard]] inline LineShape line_shape(const ChatLine& l) {
     if (l.day) return {LineShape::day, {}, 0};
+    if (l.fold > 0) return {LineShape::event, {}, 0};
     std::string left = strip_irc(split_tab(l.text).left);
     while (!left.empty() && left.front() == ' ') left.erase(left.begin());
     while (!left.empty() && left.back() == ' ') left.pop_back();
@@ -449,10 +454,12 @@ namespace detail {
 }  // namespace detail
 
 /// The modern chat, a stream: each sender's messages hang off a thin rail in
-/// their colour, their nick (and any role or bot badge) on top; every line
-/// carries its time at the right; joins, parts and the like are quiet lines
-/// with a mark on the rail; days a centred label. No avatars: the colour and
-/// the name say who. Same ids, selection and links as the classic layout.
+/// their colour, their nick (any role or bot badge, then the time) on top; a
+/// pause of over five minutes starts a new group. Joins, parts and the like
+/// are quiet lines with a mark on the rail and their time after them; a
+/// folded run of them (ChatLine::fold) a chevron that opens it; days a
+/// centred label. No avatars: the colour and the name say who. Same ids,
+/// selection and links as the classic layout.
 [[nodiscard]] inline Node modern_chat(const Ui& u, std::string_view id, const ChatState& s, float area_width) {
     const Look& L = u.L;
     const float space = u.cell();
@@ -461,9 +468,8 @@ namespace detail {
     const float lead = 10, rail_w = 12, col_gap = 6;
     const float text_x = lead + rail_w + col_gap;
     const float head_h = std::round(L.ui_size * 1.25f) + L.dense(4, 2);
-    const float time_w = L.prefs.stamp ? std::ceil(u.advance("00:00", std::round(L.ui_size * 0.8f), false)) + 16 : 8.0f;
     const float area_w = (area_width > 0 ? area_width : u.c.size.x * 0.6f) - L.scrollbar_w() - 4;
-    const float right_w = std::max(area_w - text_x - time_w, 40.0f);
+    const float right_w = std::max(area_w - text_x - 14, 40.0f);
     s.text_x = text_x;
     s.text_w = right_w;
     s.cell_w = space;
@@ -476,19 +482,39 @@ namespace detail {
     std::vector<float> heights(count, lh);
     s.tops.assign(count, 0.0f);
     s.body_dy.assign(count, 0.0f);
+    // the time, trimmed; minutes since midnight when it reads as HH:MM (-1: not)
+    const auto when_of = [](const ChatLine& l) {
+        std::string w = l.stamp;
+        while (!w.empty() && w.back() == ' ') w.pop_back();
+        return w;
+    };
+    const auto minutes = [](std::string_view w) {
+        if (w.size() < 5 || w[2] != ':' || !std::isdigit(static_cast<unsigned char>(w[0])) || !std::isdigit(static_cast<unsigned char>(w[1]))
+            || !std::isdigit(static_cast<unsigned char>(w[3])) || !std::isdigit(static_cast<unsigned char>(w[4]))) return -1;
+        return ((w[0] - '0') * 10 + (w[1] - '0')) * 60 + (w[3] - '0') * 10 + (w[4] - '0');
+    };
+    // an event's text, its time after it (dim)
+    const auto event_text = [&](const ChatLine& l) {
+        std::string t{split_tab(l.text).right};
+        if (const std::string w = when_of(l); L.prefs.stamp && !w.empty()) t += "\x0f   \x03" + std::string{"30"} + w;
+        return t;
+    };
     float total = 6;   // a little air above the first line
     for (std::size_t i = 0; i < count; ++i) {
         const ChatLine& l = s.lines[i];
         shapes[i] = line_shape(l);
         s.tops[i] = total;
-        const int rows = l.day ? 1 : chat_rows(u, split_tab(l.text).right, right_w);
+        const int rows = l.day ? 1 : shapes[i].kind == LineShape::message ? chat_rows(u, split_tab(l.text).right, right_w)
+                                                                          : chat_rows(u, event_text(l), right_w);
         switch (shapes[i].kind) {
             case LineShape::day:
                 heights[i] = lh + L.dense(26, 18);
                 break;
             case LineShape::message: {
+                const int m0 = i > 0 ? minutes(when_of(s.lines[i - 1])) : -1, m1 = minutes(when_of(l));
                 const bool cont = i > 0 && shapes[i - 1].kind == LineShape::message && !s.lines[i - 1].day
                                   && shapes[i - 1].nick == shapes[i].nick
+                                  && !(m0 >= 0 && m1 >= 0 && (m1 - m0 > 5 || m1 < m0))   // a pause starts a new group
                                   && !(marker_shown && static_cast<int>(i) - 1 == s.marker_after);
                 starts_group[i] = !cont;
                 // a reply's quote above the text, the reactions under it
@@ -535,6 +561,7 @@ namespace detail {
         l.selected = l.selected || (!s.char_mode() && s.in_selection(static_cast<int>(i)));
         const float own_h = heights[i] - (marker_shown && static_cast<int>(i) == s.marker_after ? 9.0f : 0.0f);
         const Split sp = split_tab(l.text);
+        const bool fold = l.fold > 0;
         Node row;
         if (sh.kind == LineShape::day) {
             const Rgb rule = ink0.fade(0.1f);
@@ -543,12 +570,14 @@ namespace detail {
                      box() | height(1) | grow() | bg(rule))
                    | gap(10) | align(Align::center) | pad(0, 18) | height(own_h) | fill_width()).build();
         } else {
-            Node body = chat_paragraph(u, sp.right, l.selected, static_cast<int>(i) == s.hover_url_line,
+            const bool is_msg = sh.kind == LineShape::message;
+            const std::string right = is_msg ? std::string{sp.right} : event_text(l);
+            Node body = chat_paragraph(u, right, l.selected, static_cast<int>(i) == s.hover_url_line,
                                        {url_id, static_cast<int>(i), &s.urls}, s.selected_cols(static_cast<int>(i)));
             body.style().layout.width = px(right_w);
             body.style().layout.grow = 0;
             if (const auto [c0, c1] = s.selected_cols(static_cast<int>(i)); c0 >= 0 && c1 > c0) {
-                const std::string plain = strip_irc(sp.right);
+                const std::string plain = strip_irc(right);
                 const std::vector<int> st = wrap_starts(plain, static_cast<int>(right_w / std::max(space, 1.0f)));
                 const int n = utf8_len(plain);
                 std::vector<Node> layer;
@@ -562,9 +591,7 @@ namespace detail {
                 layer.push_back(std::move(body));
                 body = (z(std::move(layer)) | width(right_w)).build();
             }
-            std::string when = l.stamp;
-            while (!when.empty() && when.back() == ' ') when.pop_back();
-            const bool is_msg = sh.kind == LineShape::message;
+            const std::string when = when_of(l);
             const bool head = is_msg && starts_group[i];
             // the sender's colour: the rail, the nick
             const Rgb ink = is_msg ? detail::left_ink(L, sp.left, sh.nick, L.pal[nick_color_index(sh.nick)]) : ink0;
@@ -581,7 +608,16 @@ namespace detail {
                     hd.push_back(badge(sh.prefix == '@' ? "op" : sh.prefix == '+' ? "voice" : sh.prefix == '%' ? "halfop"
                                      : sh.prefix == '&' ? "admin" : "owner", ink));
                 if (l.bot) hd.push_back(badge("bot", L.ui.selected_bg));
-                column.push_back((h_list(std::move(hd), 6) | align(Align::center) | height(head_h)).build());
+                // the time, beside the name
+                if (L.prefs.stamp && !when.empty())
+                    hd.push_back(Node(text_owned(when) | font(std::round(L.ui_size * 0.8f)) | fg(ink0.fade(0.45f))));
+                column.push_back((h_list(std::move(hd), 7) | align(Align::center) | height(head_h)).build());
+            } else if (fold) {
+                // a folded run: a chevron on the rail, open or shut
+                const bool hot = u.hov(std::string{id} + "-fold", i);
+                mark = (h(text_owned(l.fold_open ? "\u25be" : "\u25b8") | font(std::round(L.ui_size * 0.9f))
+                          | fg(ink0.fade(hot ? 0.9f : 0.5f))) | center | size(rail_w, lh)).build();
+                body = (node(std::move(body)) | opacity(hot ? 1.0f : 0.62f)).build();
             } else if (!is_msg) {
                 // events: joins, parts and actions get a mark on the rail; server text nothing
                 const bool join = sp.left.find("-->") != std::string::npos, part = sp.left.find("<--") != std::string::npos;
@@ -626,7 +662,6 @@ namespace detail {
                 column.push_back((h_list(std::move(chips), 6) | align(Align::center) | margin(4, 0, 4, 0)).build());
             }
             Node col = (v_list(std::move(column)) | align(Align::start)).build();
-            const float reply_h = is_msg && !l.reply_nick.empty() ? lh + 2 : 0.0f;
             const float top = head ? gap_top : is_msg ? 1.0f : s.body_dy[i];
             col.style().layout.margin.top = top;
             // the rail: a group's messages hang off one line in the sender's colour
@@ -634,15 +669,14 @@ namespace detail {
             Node rail = is_msg ? (h(box() | width(3) | fill_height() | radius(L.r(2)) | bg(ink.fade(l.mine ? 0.9f : 0.65f))) | width(rail_w)
                                     | height(own_h - rail_top) | margin(rail_top, 0, 0, 0)).build()
                                : (v(node(std::move(mark))) | width(rail_w) | margin(top, 0, 0, 0)).build();
-            // the time, at the right, level with the line's first row of text (the nick, on a group's first)
-            const float time_top = head ? gap_top + (head_h - lh) / 2 : top + reply_h;
-            Node t = L.prefs.stamp && !when.empty()
-                ? (h(text_owned(when) | font(std::round(L.ui_size * 0.8f)) | fg(ink0.fade(0.42f))) | justify(Justify::end) | align(Align::center)
-                   | size(time_w - 8, lh) | margin(time_top, 8, 0, 0)).build()
-                : gap_box(time_w, 1);
-            row = (h(node(std::move(rail)), node(std::move(col)) | grow(1, 1) | min_size(0, 0), node(std::move(t)))
-                   | gap(col_gap) | align(Align::start) | pad(0, 0, 0, lead) | height(own_h) | fill_width()
-                   | bg(l.selected ? L.pal.mark_bg() : L.pal.bg().fade(0.0f))).build();
+            const bool hot_fold = fold && u.hov(std::string{id} + "-fold", i);
+            row = (h(node(std::move(rail)), node(std::move(col)) | grow(1, 1) | min_size(0, 0))
+                   | gap(col_gap) | align(Align::start) | pad(0, 14, 0, lead) | height(own_h) | fill_width()
+                   | bg(l.selected ? L.pal.mark_bg() : hot_fold ? ink0.fade(0.04f) : L.pal.bg().fade(0.0f))).build();
+            if (fold) {
+                row.style().id = node_id(std::string{id} + "-fold", i);
+                row.style().cursor = CursorShape::pointer;
+            }
         }
         rows.push_back(std::move(row));
         if (marker_shown && static_cast<int>(i) == s.marker_after) {

@@ -49,8 +49,11 @@ inline core::ServerId play_demo(core::Client& c, core::Time now) {
     feed("@msgid=d3 :dave!~dave@user/dave PRIVMSG #ircpp :does it do \x02" "bold\x02" ", \x1d" "italics\x1d" " and \x03" "04c\x03" "07o\x03" "08l\x03" "09o\x03" "12r\x03" "13s\x0f" "?");
     feed("@msgid=d4;+draft/reply=d3 :ayush!~ayush@user/ayush PRIVMSG #ircpp :it does, and replies and reactions too");
     feed("@bot :ChanServ!ChanServ@services.libera.chat PRIVMSG #ircpp :Reminder: be nice, and paste long code on a pastebin");
+    feed(":oscar!~oscar@user/oscar JOIN #ircpp");
     feed(":erin!~erin@user/erin PART #ircpp :see you");
     feed(":frank!~frank@user/frank NICK frankie");
+    feed(":ivan!~ivan@user/ivan JOIN #ircpp");
+    feed(":oscar!~oscar@user/oscar QUIT :Client closed connection");
     feed(":ChanServ!ChanServ@services.libera.chat MODE #ircpp +v carol");
     feed(":grace!~grace@user/grace PRIVMSG #ircpp :the user list sorts by rank, then name - nice");
     feed(":heidi!~heidi@user/heidi AWAY :lunch");

@@ -60,6 +60,7 @@ struct ChatMenu   { Vec2 at; int line = -1; };          ///< line: the view line
 struct React      { int line; std::string emoji; };     ///< a reaction chip under view line `line`
 struct ShowLine   { int line; };                        ///< bring view line `line` into sight (a reply's quote)
 struct CloseReply {};                                   ///< the reply bar's ×
+struct ToggleFold { int line; };                        ///< open or fold back view line `line`'s run of joins and parts
 struct KeyDown    { Key key; Mods mods; };
 struct Typed      { std::string text; };
 struct Pasted     { std::string text; };
@@ -125,7 +126,7 @@ using Msg = std::variant<msg::Net, msg::Second, msg::FocusRow, msg::FoldRow, msg
                          msg::Unhover, msg::BarPress, msg::BarDrag, msg::InputPress, msg::InputDrag, msg::Blink,
                          msg::LinkHover, msg::OpenLink, msg::LinkMenu, msg::InputMenu, msg::WindowFocus, msg::ScrollTree,
                          msg::FieldPress, msg::FieldDrag, msg::OpenTool, msg::CloseTool, msg::ToolHit, msg::ScrollList,
-                         msg::CmdPick, msg::BncProbe, msg::BncTick, msg::React, msg::ShowLine, msg::CloseReply>;
+                         msg::CmdPick, msg::BncProbe, msg::BncTick, msg::React, msg::ShowLine, msg::CloseReply, msg::ToggleFold>;
 
 // ── the model ───────────────────────────────────────────────────────────
 

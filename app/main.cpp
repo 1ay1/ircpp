@@ -669,7 +669,8 @@ private:
         const core::SessionId here = m.client.focused();
         m.popup_line = on ? c.line : -1;
         nav::open_popup(m.win, message_menu(m.win.menu, ch.has_selection(), on, l != nullptr && !l->msgid.empty() && m.client.can_reply(here),
-                                            l != nullptr && l->mine && !l->msgid.empty() && m.client.can_redact(here)), c.at);
+                                            l != nullptr && l->mine && !l->msgid.empty() && m.client.can_redact(here),
+                                            l != nullptr && l->fold > 0 ? (l->fold_open ? 2 : 1) : 0), c.at);
         m.popup_for = Model::PopupFor::chat;
         return {};
     }
@@ -891,6 +892,7 @@ private:
             const int i = m.popup_line;
             const bool ok = i >= 0 && i < static_cast<int>(ch.lines.size());
             if (l == "Reply" && ok) { start_reply(m, i); return {}; }
+            if ((l == "Show Details" || l == "Fold Details") && ok) return handle(m, msg::ToggleFold{i});
             if (ok && std::ranges::contains(quick_reactions, std::string_view{l}))
                 return apply(m, m.client.react(here, ch.lines[static_cast<std::size_t>(i)].line, l));
             if (l == "Copy Message" && ok) {
@@ -1103,6 +1105,13 @@ private:
         const ChatState& ch = m.win.sess.chat;
         if (r.line < 0 || r.line >= static_cast<int>(ch.lines.size())) return {};
         return apply(m, m.client.react(m.client.focused(), ch.lines[static_cast<std::size_t>(r.line)].line, r.emoji));
+    }
+    /// A folded run of joins and parts: open it, or fold it back.
+    static Cmd handle(Model& m, msg::ToggleFold f) {
+        const ChatState& ch = m.win.sess.chat;
+        if (f.line < 0 || f.line >= static_cast<int>(ch.lines.size()) || ch.lines[static_cast<std::size_t>(f.line)].fold == 0) return {};
+        m.synced.toggle(m.client.focused(), ch.lines[static_cast<std::size_t>(f.line)].line);
+        return {};
     }
     /// A reply's quote: show the message it answers (selected, so it stands out).
     static Cmd handle(Model& m, msg::ShowLine s) {
@@ -1556,10 +1565,12 @@ std::optional<Msg> ClientApp::on(const Model& m, const Clicked& c) {
         if (const int i = which(c.node, "ulist", nusers); i >= 0) return msg::NickMenu{i, g_pointer};
         if (const int i = which(c.node, "tree-row", nrows); i >= 0) return msg::TabMenu{i, g_pointer};
         if (const int i = which(c.node, "tab", nrows); i >= 0) return msg::TabMenu{i, g_pointer};
-        if (c.node == node_id("chat") || which(c.node, "chat-reply", static_cast<int>(w.sess.chat.lines.size())) >= 0) {
+        if (c.node == node_id("chat") || which(c.node, "chat-reply", static_cast<int>(w.sess.chat.lines.size())) >= 0
+            || which(c.node, "chat-fold", static_cast<int>(w.sess.chat.lines.size())) >= 0) {
             // the message under the pointer, for Reply / React / Delete
             const ChatState& ch = w.sess.chat;
             int line = which(c.node, "chat-reply", static_cast<int>(ch.lines.size()));
+            if (line < 0) line = which(c.node, "chat-fold", static_cast<int>(ch.lines.size()));
             if (line < 0) line = ch.line_at(c.local.y + std::clamp(ch.scroll.offset.y, 0.0f, ch.scroll.max_offset.y));
             return msg::ChatMenu{g_pointer, line};
         }
@@ -1592,6 +1603,7 @@ std::optional<Msg> ClientApp::on(const Model& m, const Clicked& c) {
     if (const int k = which(c.node, "chat-react", static_cast<int>(w.sess.chat.reacts.size())); k >= 0)
         return msg::React{w.sess.chat.reacts[static_cast<std::size_t>(k)].first, w.sess.chat.reacts[static_cast<std::size_t>(k)].second};
     if (const int i = which(c.node, "chat-reply", static_cast<int>(w.sess.chat.lines.size())); i >= 0) return msg::ShowLine{i};
+    if (const int i = which(c.node, "chat-fold", static_cast<int>(w.sess.chat.lines.size())); i >= 0) return msg::ToggleFold{i};
     if (w.sess.cmd_open)
         if (const int i = which(c.node, "cmd", static_cast<int>(w.sess.cmd.items.size())); i >= 0) return msg::CmdPick{i};
     if (c.node == node_id("chat", 1)) return msg::JumpBottom{};
@@ -1774,6 +1786,26 @@ int self_check(AppConfig cfg) {
         ok(M().win.chans.size() >= 4 && M().win.chans[0].kind == ChanKind::server, "the tree lists the network and its sessions");
         ok(M().win.sess.type == SessionView::channel && M().win.sess.users.size() > 10, "#ircpp is in front with its users");
         ok(M().win.sess.chat.marker_after >= 0, "the marker line shows where you left off");
+
+        {
+            // joins, parts, nick and mode changes fold to one line that opens
+            const auto fold_at = [&] {
+                const auto& ls = M().win.sess.chat.lines;
+                for (std::size_t i = 0; i < ls.size(); ++i)
+                    if (ls[i].fold > 1) return static_cast<int>(i);
+                return -1;
+            };
+            const int f = fold_at();
+            const std::string sum = f >= 0 ? strip_irc(M().win.sess.chat.lines[static_cast<std::size_t>(f)].text) : std::string{};
+            ok(sum.contains("ivan joined") && sum.contains("erin left") && sum.contains("oscar joined and left")
+               && sum.contains("frank is now frankie") && sum.contains("set +v carol"), "a run of joins and parts folds to one line");
+            const std::size_t n = M().win.sess.chat.lines.size();
+            app.send(msg::ToggleFold{f});
+            ok(M().win.sess.chat.lines.size() == n + 6 && M().win.sess.chat.lines[static_cast<std::size_t>(fold_at())].fold_open,
+               "opening it shows each line under it");
+            app.send(msg::ToggleFold{fold_at()});
+            ok(M().win.sess.chat.lines.size() == n, "and it folds back");
+        }
 
         app.type("hello from the self-check");
         app.press_key(Key::enter, Mods{});
@@ -1987,7 +2019,8 @@ int self_check(AppConfig cfg) {
                                    has(core::Ev::join), has(core::Ev::change_nick), mm.prefs.show_marker, mm.cmd_hints,
                                    mm.client.grab_urls, mm.notifications, mm.notify_when_focused, mm.win.menu.tree,
                                    mm.prefs.chat_style, mm.prefs.chat_font, mm.prefs.text_size, mm.client.scrollback,
-                                   mm.client.highlight_words.size()) + std::format("|{}|{}", mm.client.send_typing, mm.client.fetch_history);
+                                   mm.client.highlight_words.size()) + std::format("|{}|{}|{}|{}", mm.client.send_typing, mm.client.fetch_history,
+                                                                       mm.synced.fold_meta, mm.client.quiet_meta);
             };
             int cat = 0, dead = 0;
             for (const auto& [group, pages] : pref_categories())

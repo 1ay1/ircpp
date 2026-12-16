@@ -176,17 +176,19 @@ inline constexpr std::string_view quick_reactions[] = {"\U0001F44D", "\u2764\uFE
 /// the server carries tags, Delete for your own where it can delete), then
 /// the text actions.
 [[nodiscard]] inline std::vector<MenuEntry> message_menu(const MenuState& s, bool has_selection, bool on_message, bool can_reply,
-                                                         bool can_delete) {
+                                                         bool can_delete, int fold = 0) {
     using E = MenuEntry;
     const auto a = [&](std::string_view k) { return detail::acc(s, k); };
     std::vector<E> m;
+    // a folded run of joins and parts: open it, or fold it back
+    if (fold != 0) m.push_back(E{E::item, fold == 1 ? "Show _Details" : "Fold _Details"});
     if (on_message && can_reply) {
         m.push_back(E{E::item, "_Reply"});
         E r{E::submenu, "Re_act", {}, false, true, {}};
         for (std::string_view e : quick_reactions) r.sub.push_back(E{E::item, std::string{e}});
         m.push_back(std::move(r));
     }
-    if (on_message) m.push_back(E{E::item, "Copy _Message"});
+    if (on_message && fold == 0) m.push_back(E{E::item, "Copy _Message"});
     if (on_message && can_delete) m.push_back(E{E::item, "_Delete Message"});
     if (!m.empty()) m.push_back(E::sep());
     m.push_back(E{E::item, "_Copy", a("Ctrl+Shift+C"), false, has_selection});

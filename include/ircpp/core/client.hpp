@@ -117,6 +117,7 @@ public:
     std::chrono::seconds lag_interval{30};
     bool color_nicks = true;   ///< messages show the sender in their nick colour
     std::vector<Ev> muted;     ///< events not printed (Preferences: hide joins and parts ...)
+    bool quiet_meta = false;   ///< joins, parts, nick and mode changes don't light up a tab
 
 private:
     struct In;   // one incoming message, with where it came from

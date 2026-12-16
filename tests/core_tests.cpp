@@ -141,6 +141,24 @@ void test_registration() {
     check(h.sent_line("PONG :abc"), "PING is answered");
 }
 
+void test_quiet_meta() {
+    section("quiet metadata");
+    Harness h;
+    h.welcome();
+    h.line(":me!~me@host JOIN #ircpp");
+    h.line(":me!~me@host JOIN #other");   // #ircpp is now in the back
+    h.c.quiet_meta = true;
+    h.line(":erin!~e@h JOIN #ircpp");
+    h.line(":erin!~e@h NICK erin_");
+    const core::Session* ch = h.chan("#ircpp");
+    check(ch->activity == core::Activity::none, "quiet joins and nick changes don't light up a tab");
+    check(ch->lines.back().ev == core::Ev::change_nick && ch->lines.back().nick == "erin" && ch->lines.back().arg == "erin_",
+          "a nick change keeps the old and new nick for a fold");
+    h.c.quiet_meta = false;
+    h.line(":frank!~f@h JOIN #ircpp");
+    check(h.chan("#ircpp")->activity == core::Activity::data, "loud ones do");
+}
+
 void test_channels() {
     section("channels");
     Harness h;
@@ -443,6 +461,7 @@ int main() {
     test_protocol_bits();
     test_registration();
     test_channels();
+    test_quiet_meta();
     test_messages_and_input();
     test_settings();
     test_windows_data();

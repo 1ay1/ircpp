@@ -25,6 +25,20 @@ struct ViewSync {
     std::uint64_t   members_rev = ~0ull;
     std::uint64_t   edit_rev = ~0ull;           ///< the session's lines changed in place (history, reactions, deletes)
     int             last_day = -1;       ///< for day separators
+    bool            fold_meta = true;    ///< runs of joins, parts, nick and mode changes fold to one line
+    /// the folds opened by hand: (session, absolute number of the run's first line)
+    std::vector<std::pair<core::SessionId, std::size_t>> open_folds;
+    int             run_head = -1;       ///< the view line of the fold that's still growing (-1: none)
+    std::size_t     run_end = 0;         ///< ... and the absolute line after its last one
+
+    [[nodiscard]] bool is_open(core::SessionId s, std::size_t abs) const noexcept {
+        return std::ranges::contains(open_folds, std::pair{s, abs});
+    }
+    void toggle(core::SessionId s, std::size_t abs) {
+        if (const auto it = std::ranges::find(open_folds, std::pair{s, abs}); it != open_folds.end()) open_folds.erase(it);
+        else open_folds.emplace_back(s, abs);
+        edit_rev = ~0ull;   // lay the chat out again
+    }
 };
 
 /// Where each tree row points, and which servers are folded.
@@ -81,13 +95,8 @@ namespace detail {
 }
 
 /// One client line as a view line, with what IRCv3 gave it.
-inline void append(ui::ChatState& chat, ViewSync& vs, const core::Session& s, std::size_t abs, std::string_view me,
-                   const irc::CaseMap& cm) {
+[[nodiscard]] inline ui::ChatLine view_line(const core::Session& s, std::size_t abs, std::string_view me, const irc::CaseMap& cm) {
     const core::Line& l = s.lines[abs - s.first_line];
-    if (const int d = day_of(l.at); d != vs.last_day) {
-        if (vs.last_day >= 0) chat.lines.push_back({"", day_label(l.at), true});
-        vs.last_day = d;
-    }
     ui::ChatLine v{stamp(l.at), l.text};
     v.line = abs;
     v.msgid = l.msgid;
@@ -113,7 +122,114 @@ inline void append(ui::ChatState& chat, ViewSync& vs, const core::Session& s, st
         }
         v.reactions.push_back(std::move(cr));
     }
-    chat.lines.push_back(std::move(v));
+    return v;
+}
+
+/// "alice", "alice and bob", "alice, bob and carol", "alice, bob, carol and 4 others"
+[[nodiscard]] inline std::string name_list(const std::vector<std::string>& names) {
+    std::string out;
+    const std::size_t shown = names.size() > 4 ? 3 : names.size();
+    for (std::size_t i = 0; i < shown; ++i) {
+        if (i > 0) out += i + 1 == shown && shown == names.size() ? " and " : ", ";
+        out += names[i];
+    }
+    if (shown < names.size()) out += std::format(" and {} others", names.size() - shown);
+    return out;
+}
+
+/// What a run of joins, parts, nick and mode changes adds up to, as one
+/// line: "→ alice and bob joined · ← carol left · dave is now dave_".
+/// Someone who came and went within the run "joined and left"; someone who
+/// went and came back "rejoined". mIRC-coded, nicks in their colours.
+[[nodiscard]] inline std::string meta_summary(const core::Session& s, std::size_t from, int n, const irc::CaseMap& cm) {
+    struct Who { std::string nick; char first = 0, last = 0; };
+    std::vector<Who> who;
+    std::vector<std::pair<std::string, std::string>> renames;
+    std::vector<std::pair<std::string, std::string>> modes;
+    const auto find = [&](std::string_view nick) -> Who* {
+        for (Who& w : who) if (cm.equal(w.nick, nick)) return &w;
+        return nullptr;
+    };
+    for (std::size_t abs = from; abs < from + static_cast<std::size_t>(n); ++abs) {
+        if (abs < s.first_line || abs - s.first_line >= s.lines.size()) continue;
+        const core::Line& l = s.lines[abs - s.first_line];
+        switch (l.ev) {
+            case core::Ev::join: case core::Ev::part: case core::Ev::part_reason: case core::Ev::quit: {
+                Who* w = find(l.nick);
+                if (w == nullptr) w = &who.emplace_back(Who{l.nick});
+                const char c = l.ev == core::Ev::join ? 'j' : 'p';
+                if (w->first == 0) w->first = c;
+                w->last = c;
+                break;
+            }
+            case core::Ev::change_nick: {
+                if (Who* w = find(l.nick)) w->nick = l.arg;
+                // a chain of renames is one: alice -> al -> alice2 is alice -> alice2
+                const auto it = std::ranges::find_if(renames, [&](const auto& r) { return cm.equal(r.second, l.nick); });
+                if (it == renames.end()) renames.emplace_back(l.nick, l.arg);
+                else if (cm.equal(it->first, l.arg)) renames.erase(it);   // and back again: nothing
+                else it->second = l.arg;
+                break;
+            }
+            case core::Ev::chan_mode: modes.emplace_back(l.nick, l.arg); break;
+            default: break;
+        }
+    }
+    const auto nick = [](std::string_view x) { return std::format("\x03{:02}{}\x0f", core::nick_color(x), x); };
+    std::vector<std::string> joined, left, flew, back;
+    for (const Who& w : who) {
+        std::vector<std::string>& to = w.first == 'j' ? (w.last == 'j' ? joined : flew) : (w.last == 'p' ? left : back);
+        to.push_back(nick(w.nick));
+    }
+    std::vector<std::string> parts;
+    if (!joined.empty()) parts.push_back("\x03" "03\u2192\x0f " + name_list(joined) + " joined");
+    if (!left.empty()) parts.push_back("\x03" "04\u2190\x0f " + name_list(left) + " left");
+    if (!flew.empty()) parts.push_back(name_list(flew) + " joined and left");
+    if (!back.empty()) parts.push_back(name_list(back) + " rejoined");
+    if (renames.size() == 1) parts.push_back(nick(renames[0].first) + " is now " + nick(renames[0].second));
+    else if (!renames.empty()) {
+        std::vector<std::string> r;
+        for (std::size_t i = 0; i < renames.size() && i < 3; ++i) r.push_back(nick(renames[i].first) + " \u2192 " + nick(renames[i].second));
+        if (renames.size() > 3) r.push_back(std::format("{} more", renames.size() - 3));
+        parts.push_back("renamed " + name_list(r));
+    }
+    if (modes.size() == 1) parts.push_back(nick(modes[0].first) + " set \x02" + modes[0].second + "\x02");
+    else if (!modes.empty()) parts.push_back(std::format("{} mode changes", modes.size()));
+    if (parts.empty()) parts.push_back("nothing changed");   // renamed and back, say
+    std::string out = "\x03" "30\u2022\x0f\t";
+    for (std::size_t i = 0; i < parts.size(); ++i) out += (i > 0 ? "\x03" "30  \u00b7  \x0f" : "") + parts[i];
+    return out;
+}
+
+/// Add client line `abs` to the view: a day separator first if the day
+/// changed; a join, part, nick or mode change folded into the run before
+/// it (the fold's line updated) when folding.
+inline void append(ui::ChatState& chat, ViewSync& vs, const core::Session& s, std::size_t abs, std::string_view me,
+                   const irc::CaseMap& cm) {
+    const core::Line& l = s.lines[abs - s.first_line];
+    if (const int d = day_of(l.at); d != vs.last_day) {
+        if (vs.last_day >= 0) chat.lines.push_back({"", day_label(l.at), true});
+        vs.last_day = d;
+        vs.run_head = -1;
+    }
+    if (vs.fold_meta && core::is_meta(l.ev)) {
+        const bool grows = vs.run_head >= 0 && vs.run_head < static_cast<int>(chat.lines.size()) && vs.run_end == abs;
+        if (!grows) {
+            ui::ChatLine head{stamp(l.at), {}};
+            head.line = abs;
+            head.fold_open = vs.is_open(s.id, abs);
+            vs.run_head = static_cast<int>(chat.lines.size());
+            chat.lines.push_back(std::move(head));
+        }
+        ui::ChatLine& head = chat.lines[static_cast<std::size_t>(vs.run_head)];
+        ++head.fold;
+        head.text = meta_summary(s, head.line, head.fold, cm);
+        vs.run_end = abs + 1;
+        if (head.fold_open) chat.lines.push_back(view_line(s, abs, me, cm));
+        return;
+    }
+    vs.run_head = -1;
+    chat.lines.push_back(view_line(s, abs, me, cm));
 }
 
 /// "alice is typing…", "alice and bob are typing…", "several people are typing…"
@@ -170,7 +286,7 @@ inline void sync(const core::Client& c, ui::MainWindowState& w, Rows& rows, View
     if (s == nullptr) {
         v.chat.lines.clear();
         v.users.clear();
-        vs = {};
+        vs = ViewSync{.fold_meta = vs.fold_meta, .open_folds = std::move(vs.open_folds)};
         return;
     }
     const core::Server* srv = c.server(s->server);
@@ -209,6 +325,7 @@ inline void sync(const core::Client& c, ui::MainWindowState& w, Rows& rows, View
         chat.scroll.offset.y = keep ? was : 1.0e9f;   // else stuck to the bottom
         vs.shown = s->id;
         vs.last_day = -1;
+        vs.run_head = -1;
         if (switched) vs.members_rev = ~0ull;
         vs.edit_rev = s->edit_rev;
         const std::size_t from = s->lines.size() > max_view_lines ? s->lines.size() - max_view_lines : 0;
@@ -225,6 +342,9 @@ inline void sync(const core::Client& c, ui::MainWindowState& w, Rows& rows, View
             const std::size_t drop = chat.lines.size() - max_view_lines;
             chat.lines.erase(chat.lines.begin(), chat.lines.begin() + static_cast<std::ptrdiff_t>(drop));
             vs.first += drop;
+            for (const ui::ChatLine& cl : chat.lines)   // day rows and folds aren't one line each
+                if (!cl.day) { vs.first = cl.line; break; }
+            vs.run_head = vs.run_head >= static_cast<int>(drop) ? vs.run_head - static_cast<int>(drop) : -1;
         }
     }
     vs.upto = s->line_count();
@@ -233,11 +353,13 @@ inline void sync(const core::Client& c, ui::MainWindowState& w, Rows& rows, View
     // the marker line: under the last line read before you came back
     chat.marker_after = -1;
     if (s->marker && *s->marker < s->line_count() && *s->marker > vs.first) {
-        // view rows include day separators, so count real lines to find it
+        // view rows include day separators and folds, so count real lines to find it
         std::size_t real = vs.first;
         for (std::size_t i = 0; i < chat.lines.size(); ++i) {
-            if (chat.lines[i].day) continue;
-            if (++real == *s->marker) { chat.marker_after = static_cast<int>(i); break; }
+            const ui::ChatLine& cl = chat.lines[i];
+            const std::size_t n = cl.day ? 0 : cl.fold > 0 ? (cl.fold_open ? 0 : static_cast<std::size_t>(cl.fold)) : 1;
+            if (n == 0) continue;
+            if ((real += n) >= *s->marker) { chat.marker_after = static_cast<int>(i); break; }
         }
     }
 

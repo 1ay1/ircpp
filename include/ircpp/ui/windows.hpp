@@ -299,7 +299,7 @@ struct Setting {
         T("Show topic bar", true), T("Compact lists", false, "Tighter rows in the channel and user lists")};
     if (page == "Chat") return {
         H("Messages"), C("Message layout", "Modern", "Modern groups messages under each sender's name; Classic keeps the IRC columns"),
-        T("Show joins and parts", true), T("Show nick changes", true),
+        C("Joins, parts and modes", "Fold", "Fold keeps each run of them to one quiet line you can open; they never light up a tab"),
         T("Mark where I stopped reading", true, "A line under the last message you saw"),
         T("Suggest commands as I type /", true),
         T("Let others see when I'm typing", true, "On servers that support it (IRCv3 typing)"),
@@ -324,6 +324,7 @@ struct Setting {
     if (label == "Font") return fonts;
     if (label == "Channels") return {"Sidebar", "Tabs"};
     if (label == "Message layout") return {"Modern", "Classic"};
+    if (label == "Joins, parts and modes") return {"Fold", "Show", "Hide"};
     return {};
 }
 

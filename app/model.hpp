@@ -61,6 +61,7 @@ struct TabMenu    { int row; Vec2 at; };
 struct ChatMenu   { Vec2 at; int line = -1; };          ///< line: the view line under the pointer
 struct React      { int line; std::string emoji; };     ///< a reaction chip under view line `line`
 struct ShowLine   { int line; };                        ///< bring view line `line` into sight (a reply's quote)
+struct Follow     { std::string nick; };                ///< follow this person's conversation (again: stop; "": stop)
 struct CloseReply {};                                   ///< the reply bar's ×
 struct ToggleFold { int line; };                        ///< open or fold back view line `line`'s run of joins and parts
 struct KeyDown    { Key key; Mods mods; };
@@ -94,7 +95,7 @@ struct EditClose  {};
 struct Hover      { nav::Area area; int i; };       ///< entered a menu bar title or a menu row
 struct Unhover    { nav::Area area; int i; };       ///< left it
 enum class Bar : std::uint8_t { chat, users, tree, list };
-struct ScrollTree { float dy; };
+struct ScrollTree { float dy; float dx = 0; bool tabs = false; };
 struct ScrollList { std::uint64_t area; float dy; };   ///< the wheel over a tool window's list
 struct BncProbe   { int gen; net::Event event; };       ///< Stay online's check, talking
 struct BncTick    {};                                  ///< Stay online's clock
@@ -128,7 +129,8 @@ using Msg = std::variant<msg::Net, msg::Second, msg::FocusRow, msg::FoldRow, msg
                          msg::Unhover, msg::BarPress, msg::BarDrag, msg::InputPress, msg::InputDrag, msg::Blink,
                          msg::LinkHover, msg::OpenLink, msg::LinkMenu, msg::InputMenu, msg::WindowFocus, msg::ScrollTree,
                          msg::FieldPress, msg::FieldDrag, msg::OpenTool, msg::CloseTool, msg::ToolHit, msg::ScrollList,
-                         msg::CmdPick, msg::BncProbe, msg::BncTick, msg::React, msg::ShowLine, msg::CloseReply, msg::ToggleFold>;
+                         msg::CmdPick, msg::BncProbe, msg::BncTick, msg::React, msg::ShowLine, msg::CloseReply, msg::ToggleFold,
+                         msg::Follow>;
 
 // ── the model ───────────────────────────────────────────────────────────
 

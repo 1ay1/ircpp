@@ -56,6 +56,13 @@ inline core::ServerId play_demo(core::Client& c, core::Time now) {
     feed(":oscar!~oscar@user/oscar QUIT :Client closed connection");
     feed(":ChanServ!ChanServ@services.libera.chat MODE #ircpp +v carol");
     feed(":grace!~grace@user/grace PRIVMSG #ircpp :the user list sorts by rank, then name - nice");
+    // two conversations through each other, IRC style: "nick: ..."
+    feed(":dave!~dave@user/dave PRIVMSG #ircpp :anyone running it through a bouncer?");
+    feed(":carol!~carol@198.51.100.7 PRIVMSG #ircpp :grace: and voiced people go right under the ops");
+    feed(":bob!~bob@user/bob PRIVMSG #ircpp :dave: soju here, works fine");
+    feed(":grace!~grace@user/grace PRIVMSG #ircpp :carol: yep, each with their own dot");
+    feed(":dave!~dave@user/dave PRIVMSG #ircpp :bob: does it pick up what I missed?");
+    feed(":bob!~bob@user/bob PRIVMSG #ircpp :dave, yes - it asks for chathistory when it joins");
     feed(":heidi!~heidi@user/heidi AWAY :lunch");
     feed(":mallory!~m@203.0.113.9 QUIT :Ping timeout: 240 seconds");
 

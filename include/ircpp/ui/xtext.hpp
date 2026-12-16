@@ -54,6 +54,11 @@ struct ChatLine {
     /// it stands for (0: an ordinary line), and whether they're shown under it
     int fold = 0;
     bool fold_open = false;
+    // conversations (IRC has no threads: people answer "alice: ...")
+    std::string nick;                 ///< who said it (messages and actions)
+    std::string to_nick;              ///< who it opens by addressing ("alice: ..."), if they're here
+    std::size_t reply_line = 0;       ///< the line it answers by that address (client line; 0: none)
+    bool hilight = false;             ///< it mentions you
 };
 
 /// The byte offset of codepoint `cp` in `s` (its size past the end).
@@ -128,6 +133,10 @@ struct ChatState {
     /// shown under the chat: who is typing ("" none)
     std::string typing;
     bool loading_older = false;   ///< asked the server for older messages
+    /// following a conversation: this person's messages, the ones to them and
+    /// their partners' answers stand out, the rest dims (or hides) ("": off)
+    std::string follow;
+    bool follow_hides = false;    ///< hide the rest instead of dimming it
     /// the message column, as xtext() last laid it out: where it starts,
     /// how wide it is, one cell and one row of the font
     mutable float text_x = 0, text_w = 0, cell_w = 8, line_h = 16;
@@ -453,6 +462,44 @@ namespace detail {
 }
 }  // namespace detail
 
+/// Nicks compared as IRC does, near enough for the view (ASCII case and
+/// the rfc1459 brackets).
+[[nodiscard]] inline bool same_nick(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    const auto fold = [](char c) {
+        if (c >= 'A' && c <= ']') return static_cast<char>(c + 32);   // A-Z [ \ ]
+        if (c == '^') return '~';
+        return c;
+    };
+    for (std::size_t i = 0; i < a.size(); ++i) if (fold(a[i]) != fold(b[i])) return false;
+    return true;
+}
+
+/// Which lines belong to the conversation followed (ChatState::follow): what
+/// that person says, what's said to them, and what the people they talk to
+/// say to the room or to each other. Day rows stay; everything else is out.
+/// All in when nothing is followed.
+[[nodiscard]] inline std::vector<char> conversation(const ChatState& s) {
+    std::vector<char> in(s.lines.size(), 1);
+    if (s.follow.empty()) return in;
+    const std::string_view f = s.follow;
+    std::vector<std::string_view> partners;
+    const auto partner = [&](std::string_view n) {
+        return !n.empty() && std::ranges::any_of(partners, [&](std::string_view p) { return same_nick(p, n); });
+    };
+    for (const ChatLine& l : s.lines) {
+        if (same_nick(l.nick, f) && !l.to_nick.empty() && !partner(l.to_nick)) partners.push_back(l.to_nick);
+        if (same_nick(l.to_nick, f) && !l.nick.empty() && !partner(l.nick)) partners.push_back(l.nick);
+    }
+    for (std::size_t i = 0; i < s.lines.size(); ++i) {
+        const ChatLine& l = s.lines[i];
+        if (l.day) continue;
+        in[i] = !l.nick.empty() && (same_nick(l.nick, f) || same_nick(l.to_nick, f)
+                                    || (partner(l.nick) && (l.to_nick.empty() || partner(l.to_nick))));
+    }
+    return in;
+}
+
 /// The modern chat, a stream: each sender's messages hang off a thin rail in
 /// their colour, their nick (any role or bot badge, then the time) on top; a
 /// pause of over five minutes starts a new group. Joins, parts and the like
@@ -500,10 +547,18 @@ namespace detail {
         return t;
     };
     float total = 6;   // a little air above the first line
+    // following a conversation: the rest dims, or with follow_hides takes no room
+    const std::vector<char> in_conv = conversation(s);
+    const bool following = !s.follow.empty();
+    const bool hiding = following && s.follow_hides;
+    int pv = -1;   // the last line shown above this one
     for (std::size_t i = 0; i < count; ++i) {
         const ChatLine& l = s.lines[i];
         shapes[i] = line_shape(l);
         s.tops[i] = total;
+        if (hiding && in_conv[i] == 0) { heights[i] = 0; continue; }
+        const std::size_t p = pv >= 0 ? static_cast<std::size_t>(pv) : i;   // p == i: nothing shown above
+        pv = static_cast<int>(i);
         const int rows = l.day ? 1 : shapes[i].kind == LineShape::message ? chat_rows(u, split_tab(l.text).right, right_w)
                                                                           : chat_rows(u, event_text(l), right_w);
         switch (shapes[i].kind) {
@@ -511,11 +566,12 @@ namespace detail {
                 heights[i] = lh + L.dense(26, 18);
                 break;
             case LineShape::message: {
-                const int m0 = i > 0 ? minutes(when_of(s.lines[i - 1])) : -1, m1 = minutes(when_of(l));
-                const bool cont = i > 0 && shapes[i - 1].kind == LineShape::message && !s.lines[i - 1].day
-                                  && shapes[i - 1].nick == shapes[i].nick
+                const bool has_prev = p != i;
+                const int m0 = has_prev ? minutes(when_of(s.lines[p])) : -1, m1 = minutes(when_of(l));
+                const bool cont = has_prev && shapes[p].kind == LineShape::message && !s.lines[p].day
+                                  && shapes[p].nick == shapes[i].nick
                                   && !(m0 >= 0 && m1 >= 0 && (m1 - m0 > L.prefs.group_gap || m1 < m0))   // a pause starts a new group
-                                  && !(marker_shown && static_cast<int>(i) - 1 == s.marker_after);
+                                  && !(marker_shown && static_cast<int>(p) == s.marker_after);
                 starts_group[i] = !cont;
                 // a reply's quote above the text, the reactions under it
                 const float reply_h = l.reply_nick.empty() ? 0.0f : lh + 2;
@@ -529,7 +585,7 @@ namespace detail {
             }
             default: {
                 // runs of events (a MOTD, joins and parts) sit close together
-                const bool run = i > 0 && shapes[i - 1].kind != LineShape::message && shapes[i - 1].kind != LineShape::day;
+                const bool run = p != i && shapes[p].kind != LineShape::message && shapes[p].kind != LineShape::day;
                 s.body_dy[i] = run ? 1.0f : L.dense(6, 3);
                 heights[i] = lh * static_cast<float>(rows) + (run ? 2.0f : L.dense(9, 5));
                 break;
@@ -556,6 +612,7 @@ namespace detail {
     rows.reserve(last - first + 3);
     rows.push_back((box() | height(first > 0 ? s.tops[first] : 6.0f)).build());
     for (std::size_t i = first; i < last; ++i) {
+        if (hiding && in_conv[i] == 0) continue;
         ChatLine l = s.lines[i];
         const LineShape& sh = shapes[i];
         l.selected = l.selected || (!s.char_mode() && s.in_selection(static_cast<int>(i)));
@@ -599,7 +656,16 @@ namespace detail {
             Node mark = gap_box(rail_w, 1);
             if (head) {
                 std::vector<Node> hd;
-                hd.push_back(Node(text_owned(sh.nick) | font(L.ui_size) | bold | fg(ink)));
+                // the name: a click follows this person's conversations
+                {
+                    const bool hot = u.hov(std::string{id} + "-nick", i);
+                    const bool followed = following && same_nick(sh.nick, s.follow);
+                    Node nn = (h(text_owned(sh.nick) | font(L.ui_size) | bold | fg(ink)) | radius(L.r(3))
+                               | bg(followed ? ink.fade(0.18f) : hot ? ink.fade(0.1f) : ink.fade(0.0f))).build();
+                    nn.style().id = node_id(std::string{id} + "-nick", i);
+                    nn.style().cursor = CursorShape::pointer;
+                    hd.push_back(std::move(nn));
+                }
                 const auto badge = [&](std::string_view t, Rgb c) {
                     return (h(text_owned(std::string{t}) | font(std::round(L.ui_size * 0.72f)) | bold | fg(c))
                             | pad(0, 4) | height(14) | center | radius(L.r(3)) | bg(c.fade(0.14f))).build();
@@ -676,11 +742,18 @@ namespace detail {
             row = (h(node(std::move(rail)), node(std::move(col)) | grow(1, 1) | min_size(0, 0))
                    | gap(col_gap) | align(Align::start) | pad(0, 14, 0, lead) | height(own_h) | fill_width()
                    | bg(l.selected ? L.pal.mark_bg() : hot_fold ? ink0.fade(0.04f) : L.pal.bg().fade(0.0f))).build();
+            if (l.hilight && is_msg && !l.selected) {
+                // it mentions you: a tint of the accent and its edge down the left
+                row = (node(std::move(row)) | bg(L.ui.selected_bg.fade(L.dark ? 0.1f : 0.07f))
+                       | inner_shadow(0, L.ui.selected_bg.fade(0.85f), {3, 0})).build();
+            }
             if (fold) {
                 row.style().id = node_id(std::string{id} + "-fold", i);
                 row.style().cursor = CursorShape::pointer;
             }
         }
+        // following someone: what isn't their conversation fades back
+        if (following && in_conv[i] == 0) row = (node(std::move(row)) | opacity(0.22f)).build();
         rows.push_back(std::move(row));
         if (marker_shown && static_cast<int>(i) == s.marker_after) {
             const Rgb mk = L.pal[COL_MARKER];
@@ -698,6 +771,29 @@ namespace detail {
     text_area.style().cursor = CursorShape::text;
     std::vector<Node> layers;
     layers.push_back(std::move(text_area));
+    std::optional<Node> banner;
+    if (following) {
+        // what's followed, how much of it there is, and the way out
+        int n = 0;
+        for (std::size_t i = 0; i < count; ++i) n += in_conv[i] != 0 && !s.lines[i].nick.empty();
+        const Rgb who = L.pal[nick_color_index(s.follow)];
+        const bool hot = u.hov(std::string{id} + "-follow");
+        Node stop = (h(text<"\u2715"> | font(std::round(L.ui_size * 0.85f)) | bold | fg(hot ? L.ui.selected_fg : ink0.fade(0.6f)))
+                     | center | size(20, 20) | radius(L.r(999)) | bg(hot ? L.ui.selected_bg : ink0.fade(0.08f))).build();
+        Node pill_ = (h(text<"Following"> | font(L.ui_size) | fg(ink0.fade(0.7f)),
+                        text_owned(s.follow) | font(L.ui_size) | bold | fg(who),
+                        text_owned(std::format("\u00b7 {} message{}{}", n, n == 1 ? "" : "s", s.follow_hides ? "" : " \u00b7 the rest dimmed"))
+                            | font(std::round(L.ui_size * 0.9f)) | fg(ink0.fade(0.5f)),
+                        node(std::move(stop)))
+                      | gap(6) | align(Align::center) | pad(3, 6, 3, 12) | radius(L.r(999))
+                      | bg(who.fade(0.1f)) | border(1, who.fade(0.45f))).build();
+        pill_ = paint::neon(L, std::move(pill_), who, 0.6f);
+        pill_.style().id = node_id(std::string{id} + "-follow");
+        pill_.style().cursor = CursorShape::pointer;
+        // a bar of its own over the chat, so it never covers a line
+        banner = (h(spacer(), node(std::move(pill_)), spacer()) | align(Align::center) | pad(6, 10)
+                  | inner_shadow(0, ink0.fade(0.08f), {0, -1})).build();
+    }
     if (s.loading_older) {
         Node pill_ = (h(text<"Loading earlier messages\u2026"> | font(std::round(L.ui_size * 0.85f)) | fg(ink0.fade(0.8f)))
                       | pad(4, 12) | radius(L.r(999)) | bg(L.pal.bg()) | border(1, ink0.fade(0.12f)) | shadow(6, colors::black.fade(0.15f), {0, 2})).build();
@@ -717,6 +813,7 @@ namespace detail {
         layers.push_back((v(spacer(), h(spacer(), node(std::move(pill_)), spacer())) | pad(10) | size(pct(100), pct(100)) | absolute(0, 0)).build());
     }
     Node area = (z(std::move(layers)) | grow(1, 1) | min_size(0, 0) | fill_height()).build();
+    if (banner) area = (v(node(std::move(*banner)), node(std::move(area))) | align(Align::stretch) | grow(1, 1) | min_size(0, 0) | fill_height()).build();
     return (h(node(std::move(area)), node(vscrollbar(u, s.scroll, L.pal.fg(), L.pal.bg(), std::string{id} + "-sb")))
             | fill_both() | bg(L.pal.bg())).build();
 }
@@ -768,6 +865,7 @@ namespace detail {
 
     s.urls.clear();
     const std::string url_id = std::string{id} + "-url";
+    const std::vector<char> in_conv = conversation(s);   // following someone: the rest dims
     std::vector<Node> rows;
     rows.reserve(last - first + 3);
     if (first > 0) rows.push_back((box() | height(s.tops[first])).build());
@@ -826,7 +924,9 @@ namespace detail {
             }
             cells.push_back(std::move(right));
             const float row_h = heights[i] - (marker_shown && static_cast<int>(i) == s.marker_after ? 1.0f : 0.0f);
-            rows.push_back((h_list(std::move(cells)) | align(Align::start) | fill_width() | min_size(0, row_h)).build());
+            Node row = (h_list(std::move(cells)) | align(Align::start) | fill_width() | min_size(0, row_h)).build();
+            if (in_conv[i] == 0) row = (node(std::move(row)) | opacity(0.25f)).build();
+            rows.push_back(std::move(row));
         }
         if (marker_shown && static_cast<int>(i) == s.marker_after) rows.push_back(hline(L.pal[COL_MARKER]));
     }

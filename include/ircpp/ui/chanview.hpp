@@ -194,12 +194,114 @@ struct ChanItem {
 struct TabStripOpts {
     bool vertical = false;     ///< tabs on the left/right (gui_tab_pos 1-4)
     bool overflow = false;     ///< show the scroll arrows
+    bool bottom = false;       ///< a horizontal strip under the chat (its mark on top)
+    bool right = false;        ///< a vertical strip right of the chat
+    const ScrollState* scroll = nullptr;   ///< in the model: the strip scrolls (its area is id_of(id + "-area"))
 };
+
+namespace detail {
+/// An unread count in a pill: the accent (and its glow) when you were mentioned.
+[[nodiscard]] inline Node unread_pill(const Look& L, const ChanItem& c) {
+    const bool loud = c.mentions > 0;
+    Node pill = (h(text_owned(std::to_string(loud ? c.mentions : c.unread)) | font(std::round(L.ui_size * 0.78f)) | bold
+                   | fg(loud ? L.ui.selected_fg : L.list_fg().fade(0.7f)))
+                 | center | pad(0, 5) | height(16) | min_size(16, 16) | radius(L.r(999))
+                 | bg(loud ? L.ui.selected_bg : L.list_fg().fade(0.1f))).build();
+    return loud ? paint::neon(L, std::move(pill), L.ui.selected_bg) : pill;
+}
+
+/// The modern tab strips: channels as pills grouped under their network's
+/// small name. Across (top or bottom): the current one carries an accent bar
+/// on the side facing the chat. Down a side: a column of pills, the current
+/// one filled.
+[[nodiscard]] inline Node modern_tabs(const Ui& u, std::string_view id, std::string_view id_ctl,
+                                      const std::vector<ChanItem>& items, int current, const TabStripOpts& o) {
+    const Look& L = u.L;
+    const Rgb rule = L.list_fg().fade(0.1f);
+    std::vector<Node> cells;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const ChanItem& c = items[i];
+        const bool sel = static_cast<int>(i) == current, hov = u.hov(id, i);
+        const bool server = c.kind == ChanKind::server;
+        const Rgb plain = sel && o.vertical ? L.list_sel_fg() : L.list_fg();
+        const Rgb ink = sel ? plain : activity_color(L, c.activity, plain);
+        if (server && i > 0) {   // between networks: a hairline
+            cells.push_back(o.vertical ? (h(box() | height(1) | grow(1, 1) | bg(rule)) | pad(6, 12) | fill_width()).build()
+                                       : (box() | size(1, 16) | bg(rule) | margin(0, 6)).build());
+        }
+        std::vector<Node> in;
+        if (server) {
+            in.push_back((text_owned(c.name) | font(std::round(L.ui_size * 0.8f)) | bold
+                          | fg(sel ? (o.vertical ? plain : L.ui.selected_bg) : ink.fade(0.55f)) | ellipsis | min_size(0, 0)).build());
+        } else {
+            in.push_back((text_owned(c.name) | font(L.list_font()) | fg(sel && !o.vertical ? L.list_fg() : ink) | ellipsis
+                          | min_size(0, 0) | (o.vertical ? grow(1, 1) : grow(0, 0))).build());
+            if (c.unread > 0 && L.prefs.tab_unread) in.push_back(unread_pill(L, c));
+        }
+        const bool lit = sel && L.glow() > 0.0f;
+        Node t;
+        if (o.vertical) {
+            t = (h_list(std::move(in), 6) | align(Align::center) | pad(0, 8, 0, server ? 10.0f : 12.0f) | height(u.list_row())
+                 | fill_width() | radius(L.r(6))
+                 | bg(lit ? mix(L.solid_bg, L.ui.selected_bg, L.dark ? 0.3f : 0.18f).fade(0.94f)
+                         : sel ? L.list_sel_bg() : hov ? L.list_fg().fade(0.06f) : L.list_bg().fade(0.0f))).build();
+            if (lit) {
+                t.style().stroke = Stroke{.width = 1.0f, .color = L.ui.selected_bg.fade(0.75f)};
+                t = paint::neon(L, std::move(t), L.ui.selected_bg, 0.7f);
+            }
+        } else {
+            // across: the name, and a bar in the accent on the chat's side when current
+            Node label = (h_list(std::move(in), 6) | align(Align::center) | pad(0, 10) | grow(1, 1)
+                          | radius(L.r(5)) | bg(hov && !sel ? L.list_fg().fade(0.06f) : L.list_bg().fade(0.0f))).build();
+            // the column stretches it to the tab's width (fill_width here would take the whole strip)
+            Node bar = (box() | height(2) | radius(L.r(2)) | bg(sel ? L.ui.selected_bg : L.ui.selected_bg.fade(0.0f))).build();
+            if (sel) bar = paint::neon(L, std::move(bar), L.ui.selected_bg);
+            std::vector<Node> col;
+            if (o.bottom) { col.push_back(std::move(bar)); col.push_back(std::move(label)); }
+            else          { col.push_back(std::move(label)); col.push_back(std::move(bar)); }
+            t = (v_list(std::move(col)) | align(Align::stretch) | height(L.dense(34, 30)) | pad(o.bottom ? 0.0f : 3.0f, 0, o.bottom ? 3.0f : 0.0f, 0)).build();
+        }
+        t.style().id = node_id(id, i);
+        t.style().cursor = CursorShape::arrow;
+        cells.push_back(o.vertical ? (h(node(std::move(t))) | pad(0, 6) | fill_width()).build() : std::move(t));
+    }
+    const std::string area_id = std::string{id} + "-area";
+    if (o.vertical) {
+        Node col = o.scroll != nullptr ? (v_list(std::move(cells), 1) | scroll(*o.scroll) | grow(1, 1) | min_size(0, 0) | clip).build()
+                                       : (v_list(std::move(cells), 1) | grow(1, 1) | min_size(0, 0) | clip).build();
+        col.style().id = node_id(area_id);
+        std::vector<Node> area;
+        area.push_back(std::move(col));
+        return (h_list(std::move(area)) | align(Align::stretch) | pad(6, 0, 0, 0) | fill_both() | bg(L.list_bg())).build();
+    }
+    std::vector<Node> strip;
+    {
+        Node across = o.scroll != nullptr
+            ? (h_list(std::move(cells), 2) | align(Align::center) | pad(0, 6) | scroll(*o.scroll, ScrollAxis::horizontal) | grow(1, 1) | min_size(0, 0) | clip).build()
+            : (h_list(std::move(cells), 2) | align(Align::center) | pad(0, 6) | grow(1, 1) | min_size(0, 0) | clip).build();
+        across.style().id = node_id(area_id);
+        strip.push_back(std::move(across));
+    }
+    if (o.overflow)
+        for (std::size_t w = 0; w < 2; ++w) {
+            Node b = (h(node(chevron(w == 0 ? 'l' : 'r', L.list_fg().fade(u.hov(id_ctl, w) ? 0.9f : 0.5f), 14))) | center | size(24, 24)).build();
+            b.style().id = node_id(id_ctl, w);
+            strip.push_back(std::move(b));
+        }
+    Node edge = (box() | height(1) | fill_width() | bg(L.list_fg().fade(0.08f))).build();
+    Node row = (h_list(std::move(strip)) | align(Align::center) | fill_width()).build();
+    std::vector<Node> out;
+    if (o.bottom) { out.push_back(std::move(edge)); out.push_back(std::move(row)); }
+    else          { out.push_back(std::move(row)); out.push_back(std::move(edge)); }
+    return (v_list(std::move(out)) | fill_width() | bg(L.list_bg())).build();
+}
+}  // namespace detail
 
 /// The tab strip: per-server groups, separators, the arrows and close.
 /// Tabs: id_of(id, item index); arrows: id_of(id_ctl, 0/1); close: id_of(id_ctl, 2).
 [[nodiscard]] inline Node chan_tabs(const Ui& u, std::string_view id, std::string_view id_ctl,
                                     const std::vector<ChanItem>& items, int current, TabStripOpts o = {}) {
+    if (u.L.modern()) return detail::modern_tabs(u, id, id_ctl, items, current, o);
     const Chrome& k = u.L.ui;
     const Axis ax = o.vertical ? Axis::vertical : Axis::horizontal;
     std::vector<Node> groups;

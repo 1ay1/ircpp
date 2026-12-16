@@ -756,6 +756,8 @@ inline const std::vector<Scene>& scenes() {
     static const std::vector<Scene> v{
         {"main", {960, 600}, "the main window: tree, chat, user list"},
         {"main-tabs", {960, 600}, "tabs at the bottom instead of the tree"},
+        {"main-tabs-top", {960, 600}, "tabs across the top, the user list on the left"},
+        {"main-tabs-side", {960, 600}, "tabs down the right, the user list on the left"},
         {"main-compact", {640, 400}, "the default 640x400 window, default pane sizes"},
         {"menu", {960, 600}, "View menu open, Channel Switcher submenu"},
         {"nick-menu", {960, 600}, "right-click on a nick"},
@@ -885,6 +887,8 @@ inline State make_scene(std::string_view name, Vec2 size) {
     MainWindowState& w = st.win;
     if (name == "main-compact") { st.prefs.pane_left = 128; st.prefs.pane_right = 100; }
     if (name == "main-tabs") { w.menu.tree = false; st.prefs.tab_pos = 6; }
+    if (name == "main-tabs-top") { w.menu.tree = false; st.prefs.tab_pos = 5; st.prefs.ulist_pos = 1; }
+    if (name == "main-tabs-side") { w.menu.tree = false; st.prefs.tab_pos = 3; st.prefs.ulist_pos = 1; }
     if (name == "menu") { w.menu_open = 1; w.menu_hover = 5; w.sub_open = 5; }
     if (name == "nick-menu") {
         w.popup = nick_menu("alice");

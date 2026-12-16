@@ -7,6 +7,7 @@
 // incrementally, the user list is rebuilt only when its revision moves.
 
 #include <ircpp/core/client.hpp>
+#include <ircpp/core/thread.hpp>
 #include <ircpp/ui/main_window.hpp>
 
 #include <algorithm>
@@ -109,6 +110,38 @@ namespace detail {
     v.msgid = l.msgid;
     v.bot = l.bot;
     v.mine = !l.nick.empty() && cm.equal(l.nick, me);
+    v.hilight = l.highlight;
+    if (core::is_talk(l.ev) || core::is_action(l.ev)) v.nick = l.nick;
+    // "alice: ..." in a channel: who it's for, and (when what she said isn't
+    // right above it) what it answers, quoted the way an IRCv3 reply is
+    if (s.kind == core::Kind::channel && core::is_talk(l.ev)) {
+        const std::string plain = irc::strip_irc(irc::split_tab(l.text).right);
+        std::optional<std::size_t> prev;
+        std::optional<std::string> to = core::addressed_to(plain, s.members, l.nick, cm);
+        if (to) prev = core::answered_line(s, abs, *to, cm);
+        else if (const auto w = core::address_word(plain); w && !cm.equal(*w, l.nick))   // someone who spoke lately and left
+            if ((prev = core::answered_line(s, abs, *w, cm))) to = s.lines[*prev - s.first_line].nick;
+        if (to) {
+            v.to_nick = std::move(*to);
+            // the address in the addressee's colour, bold
+            const auto sp = irc::split_tab(v.text);
+            std::string right{sp.right};
+            const std::size_t k = !right.empty() && right[0] == '@' ? 1 : 0;
+            if (right.size() >= k + v.to_nick.size() && cm.equal(std::string_view{right}.substr(k, v.to_nick.size()), v.to_nick)) {
+                right.insert(k + v.to_nick.size(), "\x0f");
+                right.insert(k, std::format("\x02\x03{:02}", core::nick_color(v.to_nick)));
+                v.text = std::string{sp.left} + "\t" + right;
+            }
+            if (l.reply_to.empty() && prev && !core::right_after(s, *prev, abs)) {
+                const core::Line& p = s.lines[*prev - s.first_line];
+                v.reply_line = *prev;
+                v.reply_nick = p.nick;
+                std::string t = irc::strip_irc(irc::split_tab(p.text).right);
+                if (t.size() > 140) t = t.substr(0, 140) + "\u2026";
+                v.reply_text = std::move(t);
+            }
+        }
+    }
     if (!l.reply_to.empty()) {
         v.reply_msgid = l.reply_to;
         for (auto it = s.lines.rbegin(); it != s.lines.rend(); ++it)
@@ -328,7 +361,7 @@ inline void sync(const core::Client& c, ui::MainWindowState& w, Rows& rows, View
         const float was = chat.scroll.offset.y;
         chat.lines.clear();
         ui::chat_select::clear(chat);
-        if (switched) chat.new_lines = 0;
+        if (switched) { chat.new_lines = 0; chat.follow.clear(); }
         chat.scroll.offset.y = keep ? was : 1.0e9f;   // else stuck to the bottom
         vs.shown = s->id;
         vs.last_day = -1;

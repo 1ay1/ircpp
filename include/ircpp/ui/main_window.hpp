@@ -52,6 +52,7 @@ struct MainWindowState {
     std::vector<ChanItem> chans;
     int current = 1;
     ScrollState tree_scroll{};
+    ScrollState tab_scroll{};   ///< the tab strip (sideways across the window, down a side)
     SessionView sess;
     MenuState menu;
     int menu_open = -1, menu_hover = -1, sub_open = -1, menu_sub_hover = -1;
@@ -261,12 +262,12 @@ namespace detail {
 [[nodiscard]] inline Node main_window(const Ui& u, const MainWindowState& s) {
     const Look& L = u.L;
     const Prefs& p = L.prefs;
-    const bool tree = s.menu.tree;
     const bool user_shown = s.menu.userlist && !p.ulist_hide && s.sess.type == SessionView::channel;
 
     // where things go: 1 left-upper 2 left-lower 3 right-upper 4 right-lower 5 top 6 bottom 7 hidden
     int tab_pos = p.tab_pos;
-    if (tree && (tab_pos == 5 || tab_pos == 6)) tab_pos = 1;
+    // a sidebar can't lie across the window: at the top or bottom the channels are a tab strip
+    const bool tree = s.menu.tree && tab_pos != 5 && tab_pos != 6;
     int ul_pos = p.ulist_pos < 1 || p.ulist_pos > 4 ? 3 : p.ulist_pos;
     if (tab_pos == ul_pos) tab_pos = ul_pos == 3 ? 4 : 3;
 
@@ -274,7 +275,8 @@ namespace detail {
                                           | pad(6, 0, 0, 0) | fill_both() | bg(L.list_bg())).build()
                                        : frame(u, chan_tree(u, "tree-row", "tree-exp", s.chans, s.current, &s.tree_scroll)))
                          : chan_tabs(u, "tab", "tabctl", s.chans, s.current,
-                                     {.vertical = tab_pos <= 4, .overflow = s.tabs_overflow});
+                                     {.vertical = tab_pos <= 4, .overflow = s.tabs_overflow, .bottom = tab_pos == 6, .right = tab_pos == 3 || tab_pos == 4,
+                                      .scroll = &s.tab_scroll});
     std::vector<Node> left, right;
     const auto put = [&](int pos, Node n) {
         if (pos == 1) left.insert(left.begin(), std::move(n));
@@ -337,9 +339,9 @@ namespace detail {
         rows.push_back(menubar(u, "menubar", menus, s.menu_open));
         if (!L.modern()) rows.push_back(gap_box(1, 3));
     }
-    if (strip && tab_pos == 5) { rows.push_back(std::move(*strip)); rows.push_back(gap_box(1, 2)); }
+    if (strip && tab_pos == 5) { rows.push_back(std::move(*strip)); if (!L.modern()) rows.push_back(gap_box(1, 2)); }
     rows.push_back(std::move(body));
-    if (strip && tab_pos == 6) { rows.push_back(gap_box(1, 3)); rows.push_back(std::move(*strip)); }
+    if (strip && tab_pos == 6) { if (!L.modern()) rows.push_back(gap_box(1, 3)); rows.push_back(std::move(*strip)); }
 
     std::vector<Node> layers;
     {

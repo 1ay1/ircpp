@@ -303,7 +303,9 @@ struct Setting {
         H("Chat text"), C("Font", ""), N("Text size", "13", "px"), T("Show timestamps", true),
         C("Timestamp format", "13:45"),
         T("Colored nicknames", true, "Everyone's nickname in a colour of its own"),
-        H("Layout"), C("Channels", "Sidebar", "Where your channels are listed"), T("Show user list", true),
+        H("Layout"), C("Channels", "Sidebar", "Where your channels are listed"),
+        C("Channels at", "Left", "Which side of the chat; at the top or bottom they're always tabs"),
+        T("Show user list", true), C("User list at", "Right"),
         T("Show topic bar", true), T("Compact lists", false, "Tighter rows in the channel and user lists")};
     if (page == "Chat") return {
         H("Messages"), C("Message layout", "Modern", "Modern groups messages under each sender's name; Classic keeps the IRC columns"),
@@ -311,6 +313,7 @@ struct Setting {
         N("Smart: talked within", "30", "min", "With Smart, someone coming, going or renaming shows if they said something this recently"),
         T("Mark where I stopped reading", true, "A line under the last message you saw"),
         N("New group after", "5", "min", "Modern layout: a pause this long puts the sender's name over their next message again"),
+        C("Following a conversation", "Dims the rest", "Click a name over its messages to follow that person: what they say, what's said to them and their partners' answers"),
         T("Suggest commands as I type /", true),
         T("Let others see when I'm typing", true, "On servers that support it (IRCv3 typing)"),
         H("Filters"), E("Hide messages containing", "", "Words or phrases, separated by commas; /a regex/ for a pattern"),
@@ -382,6 +385,9 @@ struct Setting {
         return v;
     }
     if (label == "Font") return fonts;
+    if (label == "Following a conversation") return {"Dims the rest", "Hides the rest"};
+    if (label == "Channels at") return {"Left", "Right", "Top", "Bottom"};
+    if (label == "User list at") return {"Right", "Left"};
     if (label == "Channels") return {"Sidebar", "Tabs"};
     if (label == "Message layout") return {"Modern", "Classic"};
     if (label == "Joins, parts and modes") return {"Fold", "Show", "Hide", "Smart"};

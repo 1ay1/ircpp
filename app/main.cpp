@@ -236,6 +236,8 @@ struct ClientApp {
         if (s.node == node_id("chat")) return msg::ScrollChat{s.delta.y};
         if (s.node == node_id("tree-row-area") || which(s.node, "tree-row", static_cast<int>(m.win.chans.size())) >= 0)
             return msg::ScrollTree{s.delta.y};
+        if (s.node == node_id("tab-area") || which(s.node, "tab", static_cast<int>(m.win.chans.size())) >= 0)
+            return msg::ScrollTree{s.delta.y, s.delta.x, true};
         if (s.node == node_id("ulist-area") || which(s.node, "ulist", static_cast<int>(m.win.sess.users.size())) >= 0)
             return msg::ScrollUsers{s.delta.y};
         // a tool window's list, the Network List, the network editor's lists
@@ -540,6 +542,12 @@ private:
         return std::round(L.list_font() * 1.25f) + (L.prefs.compact ? 3.0f : 7.0f);
     }
     static Cmd handle(Model& m, msg::ScrollTree s) {
+        if (s.tabs) {
+            // across the window the wheel moves the strip sideways
+            const bool across = m.prefs.tab_pos == 5 || m.prefs.tab_pos == 6;
+            m.win.tab_scroll.scroll_by(across ? Vec2{std::abs(s.dx) > std::abs(s.dy) ? s.dx : s.dy, 0} : Vec2{0, s.dy});
+            return {};
+        }
         m.win.tree_scroll.scroll_by({0, s.dy});
         return {};
     }
@@ -717,7 +725,8 @@ private:
         m.popup_line = on ? c.line : -1;
         nav::open_popup(m.win, message_menu(m.win.menu, ch.has_selection(), on, l != nullptr && !l->msgid.empty() && m.client.can_reply(here),
                                             l != nullptr && l->mine && !l->msgid.empty() && m.client.can_redact(here),
-                                            l != nullptr && l->fold > 0 ? (l->fold_open ? 2 : 1) : 0), c.at);
+                                            l != nullptr && l->fold > 0 ? (l->fold_open ? 2 : 1) : 0,
+                                            l != nullptr && !l->nick.empty() && !l->mine, !ch.follow.empty()), c.at);
         m.popup_for = Model::PopupFor::chat;
         return {};
     }
@@ -965,6 +974,21 @@ private:
             const int i = m.popup_line;
             const bool ok = i >= 0 && i < static_cast<int>(ch.lines.size());
             if (l == "Reply" && ok) { start_reply(m, i); return {}; }
+            if (l == "Stop Following") return handle(m, msg::Follow{});
+            if (l == "Follow Conversation" && ok) {
+                m.win.sess.chat.follow.clear();
+                return handle(m, msg::Follow{ch.lines[static_cast<std::size_t>(i)].nick});
+            }
+            if (l == "Mention" && ok) {
+                // IRC's answer: their name at the start of the line (the Tab suffix after it)
+                InputState& in = m.win.sess.input;
+                const std::string lead = ch.lines[static_cast<std::size_t>(i)].nick + m.nick_suffix;
+                if (!in.text.starts_with(lead)) in.text.insert(0, lead);
+                in.caret = -1;
+                in.sel_anchor = -1;
+                in.focused = true;
+                return {};
+            }
             if ((l == "Show Details" || l == "Fold Details") && ok) return handle(m, msg::ToggleFold{i});
             if (ok && std::ranges::contains(quick_reactions, std::string_view{l}))
                 return apply(m, m.client.react(here, ch.lines[static_cast<std::size_t>(i)].line, l));
@@ -1251,16 +1275,27 @@ private:
     static Cmd handle(Model& m, msg::ShowLine s) {
         ChatState& ch = m.win.sess.chat;
         if (s.line < 0 || s.line >= static_cast<int>(ch.lines.size())) return {};
-        const std::string want = ch.lines[static_cast<std::size_t>(s.line)].reply_msgid;
+        const ChatLine& from = ch.lines[static_cast<std::size_t>(s.line)];
+        const std::string want = from.reply_msgid;
+        const std::size_t want_line = from.reply_line;   // "alice: ...": the line it answers
         for (int i = 0; i < static_cast<int>(ch.lines.size()); ++i)
-            if (!want.empty() && ch.lines[static_cast<std::size_t>(i)].msgid == want) {
+            if ((!want.empty() && ch.lines[static_cast<std::size_t>(i)].msgid == want)
+                || (want.empty() && want_line != 0 && ch.lines[static_cast<std::size_t>(i)].line == want_line && !ch.lines[static_cast<std::size_t>(i)].day)) {
                 chat_select::clear(ch);
                 ch.sel_anchor = ch.sel_end = i;
                 show_line(m, i);
                 return {};
             }
+        if (want.empty()) return {};
         // not loaded: older history might have it
         return apply(m, m.client.load_older(m.client.focused()));
+    }
+    /// Follow someone's conversation through the channel (the same name again, or "", stops).
+    static Cmd handle(Model& m, msg::Follow f) {
+        ChatState& ch = m.win.sess.chat;
+        ch.follow = f.nick.empty() || same_nick(f.nick, ch.follow) ? std::string{} : f.nick;
+        if (ch.scroll.at_bottom() || !ch.scroll.scrollable_y()) ch.scroll.offset.y = 1.0e9f;   // hiding moves things: stay at the end
+        return {};
     }
     static Cmd handle(Model& m, msg::ScrollUsers s) {
         m.win.sess.user_scroll.scroll_by({0, s.dy});
@@ -1700,10 +1735,12 @@ std::optional<Msg> ClientApp::on(const Model& m, const Clicked& c) {
         if (const int i = which(c.node, "tree-row", nrows); i >= 0) return msg::TabMenu{i, g_pointer};
         if (const int i = which(c.node, "tab", nrows); i >= 0) return msg::TabMenu{i, g_pointer};
         if (c.node == node_id("chat") || which(c.node, "chat-reply", static_cast<int>(w.sess.chat.lines.size())) >= 0
+            || which(c.node, "chat-nick", static_cast<int>(w.sess.chat.lines.size())) >= 0
             || which(c.node, "chat-fold", static_cast<int>(w.sess.chat.lines.size())) >= 0) {
             // the message under the pointer, for Reply / React / Delete
             const ChatState& ch = w.sess.chat;
             int line = which(c.node, "chat-reply", static_cast<int>(ch.lines.size()));
+            if (line < 0) line = which(c.node, "chat-nick", static_cast<int>(ch.lines.size()));
             if (line < 0) line = which(c.node, "chat-fold", static_cast<int>(ch.lines.size()));
             if (line < 0) line = ch.line_at(c.local.y + std::clamp(ch.scroll.offset.y, 0.0f, ch.scroll.max_offset.y));
             return msg::ChatMenu{g_pointer, line};
@@ -1737,6 +1774,12 @@ std::optional<Msg> ClientApp::on(const Model& m, const Clicked& c) {
     if (const int k = which(c.node, "chat-react", static_cast<int>(w.sess.chat.reacts.size())); k >= 0)
         return msg::React{w.sess.chat.reacts[static_cast<std::size_t>(k)].first, w.sess.chat.reacts[static_cast<std::size_t>(k)].second};
     if (const int i = which(c.node, "chat-reply", static_cast<int>(w.sess.chat.lines.size())); i >= 0) return msg::ShowLine{i};
+    // a name over a group follows that person's conversation; the banner's × stops
+    if (const int i = which(c.node, "chat-nick", static_cast<int>(w.sess.chat.lines.size())); i >= 0) {
+        const ChatLine& l = w.sess.chat.lines[static_cast<std::size_t>(i)];
+        return msg::Follow{!l.nick.empty() ? l.nick : line_shape(l).nick};
+    }
+    if (c.node == node_id("chat-follow")) return msg::Follow{};
     if (const int i = which(c.node, "chat-fold", static_cast<int>(w.sess.chat.lines.size())); i >= 0) return msg::ToggleFold{i};
     if (w.sess.cmd_open)
         if (const int i = which(c.node, "cmd", static_cast<int>(w.sess.cmd.items.size())); i >= 0) return msg::CmdPick{i};
@@ -1874,6 +1917,7 @@ ClientApp::Cmd ClientApp::handle(Model& m, msg::KeyDown k) {
         }
         case Key::escape:
             if (m.win.sess.reply_open) { close_reply(m); return {}; }
+            if (!m.win.sess.chat.follow.empty()) { m.win.sess.chat.follow.clear(); return {}; }
             if (in.has_selection()) in.sel_anchor = -1;
             return {};
         default: return {};
@@ -2172,7 +2216,7 @@ int self_check(AppConfig cfg) {
                                                                        mm.synced.fold_meta, mm.client.quiet_meta)
                      + std::format("|{}|{}|{}|{}|{}|{}|{}", mm.prefs.caret_shape, mm.prefs.caret_blink, mm.prefs.input_flush,
                                    mm.prefs.input_nick, mm.spell_on, mm.spell_lang, mm.prefs.group_gap)
-                     + std::format("|{}|{}", mm.prefs.glow, mm.prefs.glass)
+                     + std::format("|{}|{}|{}|{}|{}", mm.prefs.glow, mm.prefs.glass, mm.prefs.tab_pos, mm.prefs.ulist_pos, mm.win.sess.chat.follow_hides)
                      + std::format("|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", mm.prefs.stamp_format, mm.smart_minutes, mm.client.strip_colors,
                                    mm.client.shortcodes, mm.nick_suffix, mm.paste_mode, mm.paste_max, mm.sound, mm.sound_when_focused,
                                    mm.client.away_after.count())
@@ -2257,6 +2301,26 @@ int self_check(AppConfig cfg) {
             app.press_key(Key::enter, Mods{});
             app.tick();
             ok(!M().win.sess.reply_open && M().win.sess.chat.lines.back().reply_msgid == "d2", "the message sent answers it");
+
+            // IRC's own replies: "dave: ..." quotes what dave said; a name follows a conversation
+            {
+                const auto& ls = M().win.sess.chat.lines;
+                int answer = -1, head = -1;
+                for (int i = 0; i < static_cast<int>(ls.size()); ++i) {
+                    const ChatLine& l = ls[static_cast<std::size_t>(i)];
+                    if (answer < 0 && l.nick == "bob" && l.to_nick == "dave" && l.reply_line != 0) answer = i;
+                    if (l.nick == "dave" && app.host().node_rect(node_id("chat-nick", static_cast<std::size_t>(i)))) head = i;
+                }
+                ok(answer >= 0 && ls[static_cast<std::size_t>(answer)].reply_nick == "dave", "\"dave: ...\" shows what dave said");
+                if (head >= 0) app.window().click(app.center_of(node_id("chat-nick", static_cast<std::size_t>(head))));
+                else app.send(msg::Follow{"dave"});
+                app.tick();
+                ok(M().win.sess.chat.follow == "dave", "a click on a name follows that conversation");
+                ok(app.host().node_rect(node_id("chat-follow")).has_value(), "a bar says whose, with a way out");
+                app.press_key(Key::escape, Mods{});
+                app.tick();
+                ok(M().win.sess.chat.follow.empty(), "Esc stops following");
+            }
         }
 
         // Stay online: the window, step by step
@@ -2540,7 +2604,7 @@ int main(int argc, char** argv) {
     using namespace ircpp;
     using namespace ircpp::app;
 
-    std::string png, connect, nick, join, probe_host, shot_type;
+    std::string png, connect, nick, join, probe_host, shot_type, shot_follow;
     std::vector<std::string> shot_prefs;
     bool demo = false, headless = false, dark = false, plain = false;
     Vec2 size = window_size("main");
@@ -2559,6 +2623,7 @@ int main(int argc, char** argv) {
         else if (a == "--plain") plain = true;
         else if (a == "--png") png = next();
         else if (a == "--type") shot_type = next();
+        else if (a == "--follow") shot_follow = next();
         else if (a == "--pref") shot_prefs.push_back(next());
         else if (a == "--connect") connect = next();
         else if (a == "--probe") probe_host = next();
@@ -2618,6 +2683,7 @@ int main(int argc, char** argv) {
             if (const auto eq = p.find('='); eq != std::string::npos) m.tools.prefs.values.emplace_back(p.substr(0, eq), p.substr(eq + 1));
         if (!shot_prefs.empty()) tools::apply_prefs(m);
         if (!shot_type.empty()) (void)ClientApp::update(m, msg::Typed{shot_type});
+        if (!shot_follow.empty()) (void)ClientApp::update(m, msg::Follow{shot_follow});
         return render_png(std::move(m), size, dpi, png);
     }
 

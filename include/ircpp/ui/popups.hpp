@@ -190,7 +190,7 @@ inline constexpr std::string_view quick_reactions[] = {"\U0001F44D", "\u2764\uFE
 /// the server carries tags, Delete for your own where it can delete), then
 /// the text actions.
 [[nodiscard]] inline std::vector<MenuEntry> message_menu(const MenuState& s, bool has_selection, bool on_message, bool can_reply,
-                                                         bool can_delete, int fold = 0) {
+                                                         bool can_delete, int fold = 0, bool from_someone = false, bool following = false) {
     using E = MenuEntry;
     const auto a = [&](std::string_view k) { return detail::acc(s, k); };
     std::vector<E> m;
@@ -202,6 +202,12 @@ inline constexpr std::string_view quick_reactions[] = {"\U0001F44D", "\u2764\uFE
         for (std::string_view e : quick_reactions) r.sub.push_back(E{E::item, std::string{e}});
         m.push_back(std::move(r));
     }
+    // IRC's own way to answer, and to pick one conversation out of the channel
+    if (on_message && from_someone) {
+        m.push_back(E{E::item, "Me_ntion"});
+        m.push_back(E{E::item, "_Follow Conversation"});
+    }
+    if (following) m.push_back(E{E::item, "Stop F_ollowing", a("Esc")});
     if (on_message && fold == 0) m.push_back(E{E::item, "Copy _Message"});
     if (on_message && can_delete) m.push_back(E{E::item, "_Delete Message"});
     if (!m.empty()) m.push_back(E::sep());

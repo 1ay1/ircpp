@@ -296,6 +296,12 @@ inline void apply_prefs(Model& m) {
         };
         p.glow = pick("Glow", {"As the theme", "Off", "Soft", "Bright"});
         p.glass = pick("See-through window", {"As the theme", "Solid", "A little", "A lot"});
+        // where the channels and the user list go (1 left-upper 2 left-lower 3 right-upper 4 right-lower 5 top 6 bottom)
+        const int at = pick("Channels at", {"Left", "Right", "Top", "Bottom"});
+        const bool users_left = pick("User list at", {"Right", "Left"}) == 1;
+        p.tab_pos = at == 0 ? 1 : at == 1 ? 3 : at == 2 ? 5 : 6;
+        p.ulist_pos = users_left ? (p.tab_pos == 1 ? 2 : 1) : (p.tab_pos == 3 ? 4 : 3);
+        m.win.sess.chat.follow_hides = pref(m, "Chat", "Following a conversation").value_or("") == "Hides the rest";
     }
     m.client.color_nicks = p.color_nicks;
     p.stamp = pref_on(m, "Appearance", "Show timestamps", true);

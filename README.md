@@ -53,6 +53,20 @@ Settings and networks are saved in
   `draft/message-redaction`, `draft/channel-rename`, `extended-monitor`; SASL
   PLAIN; STS (a plain connection to a server that asks for TLS reconnects
   securely); a taken nick falls back to the second choice, then adds `_`
+- **conversations, the way IRC has them**: no server support needed.
+  - a line that opens with someone's name (`alice: …`, `alice, …`,
+    `@alice …`) is an answer to them: the name is drawn in their colour, and
+    when what they said isn't right above it, a quote of it sits over the
+    answer, as with IRCv3 replies (a click scrolls there). Their last line
+    within 300 is the one quoted, and someone who just left still counts.
+  - **follow a conversation**: click a name over its messages (or
+    right-click → Follow Conversation). What that person says, what's said
+    to them, and their partners' answers stay; the rest of the channel dims,
+    or with Settings → Chat → Following a conversation, hides. A bar over
+    the chat says whose and how many messages, with × to stop (or Esc). A
+    click on the same name, or switching channels, stops too.
+  - right-click → Mention puts `alice: ` at the start of the input box.
+  - lines that mention you get the accent's tint and an edge down the left.
 - modern IRC, with the UX for it (the reply quotes, reactions and badges are
   drawn by the modern chat layout):
   - **history**: joining fetches what was said while you were away
@@ -113,7 +127,9 @@ Settings and networks are saved in
   steppers and buttons, applied as you change
   them: the theme (previewed live as you move through the list; Esc puts it
   back) and dark mode, the chat font (every installed monospace family) and
-  its size, timestamps, nick colours, the sidebar or tabs, the user list and
+  its size, timestamps, nick colours, the sidebar or tabs and which side
+  they're on (left, right, or as a tab strip across the top or bottom; the
+  wheel scrolls a long strip), the user list (left or right) and
   topic bar, the message layout, how long a pause starts a new group, joins,
   parts and modes (fold, show, hide), the marker line, command suggestions,
   scrollback, link collecting, the cursor (block, bar or underline; blinking
@@ -223,7 +239,8 @@ include/ircpp/
               numeric.hpp, ctcp.hpp, format.hpp (mIRC codes -> styled runs)
   core/       model.hpp (servers, sessions, members, lines; strong ids), client.hpp,
               text_events.hpp, commands.hpp, settings.hpp, emoji.hpp (:shortcodes:),
-              log.hpp (the log file's lines, written and read back)
+              log.hpp (the log file's lines, written and read back), thread.hpp (who a
+              line answers: "alice: …")
   net/        link.hpp
   ui/         the widgets (see the gallery), input_edit.hpp, menu_nav.hpp
               skin.hpp (themes), paint.hpp (the engines that draw them)

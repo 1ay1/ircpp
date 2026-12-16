@@ -6,6 +6,7 @@
 #include <ircpp/core/emoji.hpp>
 #include <ircpp/core/log.hpp>
 #include <ircpp/core/settings.hpp>
+#include <ircpp/core/thread.hpp>
 #include <ircpp/irc/casemap.hpp>
 #include <ircpp/irc/ctcp.hpp>
 #include <ircpp/irc/format.hpp>
@@ -628,7 +629,42 @@ void test_sts() {
 
 }  // namespace
 
+namespace {
+void test_threads() {
+    section("threads");
+    const irc::CaseMap cm{};
+    const std::vector<std::string> here{"alice", "Bob", "carol"};
+    check(core::addressed_to("alice: try /reconnect", here, "bob", cm) == "alice", "\"alice: ...\" is to alice");
+    check(core::addressed_to("bob, yes", here, "alice", cm) == "Bob", "\"bob, ...\" is to Bob, spelled as he is");
+    check(core::addressed_to("@carol look", here, "alice", cm) == "carol", "\"@carol ...\" too");
+    check(core::addressed_to("alice:", here, "bob", cm) == "alice", "a bare \"alice:\" too");
+    check(!core::addressed_to("note: it works", here, "bob", cm), "a word that isn't someone here isn't an address");
+    check(!core::addressed_to("https://x.org", here, "bob", cm), "a link isn't");
+    check(!core::addressed_to("alice:bob", here, "bob", cm), "nor \"alice:bob\"");
+    check(!core::addressed_to("alice said hi", here, "bob", cm), "a name in the middle of a sentence isn't");
+    check(!core::addressed_to("bob: me again", here, "bob", cm), "nor your own name");
+
+    core::Session s;
+    const auto say = [&](std::string nick, std::string text) {
+        core::Line l;
+        l.ev = core::Ev::chan_message;
+        l.nick = std::move(nick);
+        l.text = l.nick + "\t" + text;
+        s.lines.push_back(std::move(l));
+    };
+    say("alice", "how do I set a bouncer up?");   // 0
+    say("dave", "anyone tried the new build?");   // 1
+    say("bob", "alice: Stay Online does it");     // 2
+    say("alice", "bob: thanks");                   // 3
+    check(core::answered_line(s, 2, "alice", cm) == 0u, "bob's answer answers alice's question");
+    check(!core::right_after(s, 0, 2), "with dave's line between them");
+    check(core::answered_line(s, 3, "bob", cm) == 2u && core::right_after(s, 2, 3), "alice's thanks is right under bob's line");
+    check(!core::answered_line(s, 3, "carol", cm), "carol said nothing to answer");
+}
+}  // namespace
+
 int main() {
+    test_threads();
     test_messages();
     test_protocol_bits();
     test_registration();

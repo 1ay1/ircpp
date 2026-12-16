@@ -61,6 +61,7 @@ std::string to_text(const Settings& s) {
     kv("skip_network_list", yn(s.skip_network_list));
     kv("favourites_only", yn(s.favourites_only));
     kv("dark", yn(s.dark));
+    if (!s.theme.empty()) kv("theme", s.theme);
     kv("tree", yn(s.tree));
     kv("userlist", yn(s.userlist));
     kv("topicbar", yn(s.topicbar));
@@ -134,6 +135,7 @@ Settings from_text(std::string_view text) {
                 if (k == "skip_network_list") s.skip_network_list = as_bool(v);
                 else if (k == "favourites_only") s.favourites_only = as_bool(v);
                 else if (k == "dark") s.dark = as_bool(v);
+                else if (k == "theme") s.theme = std::string{v};
                 else if (k == "tree") s.tree = as_bool(v);
                 else if (k == "userlist") s.userlist = as_bool(v);
                 else if (k == "topicbar") s.topicbar = as_bool(v);

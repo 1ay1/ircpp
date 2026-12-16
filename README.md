@@ -69,6 +69,7 @@ include/ircpp/
               text_events.hpp, commands.hpp, settings.hpp
   net/        link.hpp
   ui/         the widgets (see the gallery), input_edit.hpp, menu_nav.hpp
+              skin.hpp (themes), paint.hpp (the engines that draw them)
 src/          core/client.cpp, core/settings.cpp, net/link.cpp
 app/          main.cpp (the program), model.hpp (Model and Msg), view_sync.hpp (client -> view),
               network_windows.hpp, networks.hpp, demo_network.hpp
@@ -91,6 +92,20 @@ c.on_line(id, ":me!u@h JOIN #ircpp", now);       // -> Focus{#ircpp}
 c.input(c.focused(), "/me waves", now);          // -> Send{"PRIVMSG #ircpp :\x01ACTION waves\x01"}
 ```
 
+## Themes
+
+The default look is GTK2's Clearlooks: bevelled buttons, white check boxes with a
+dark tick, boxed notebook tabs, the tinted scrollbar with stepper arrows, etched
+separators, yellow tooltips. View → Theme switches it (and its dark scheme) at
+run time; `--theme adwaita` picks one from the command line; it's saved with the
+other settings.
+
+A theme is split the way GTK2 split it. An *engine* is code that draws the
+controls (`ui/paint.hpp`: one arm per engine in each paint function); a *skin*
+is data (`ui/skin.hpp`): an engine, a light and a dark colour scheme, and a few
+metrics. A new colour scheme on an existing engine is one entry in `skins()`;
+every grey an engine uses is `shade(bg, k)`, so eight colours make a theme.
+
 ## Building
 
 mayag needs a C++26 compiler. Recent upstream clang works; on macOS that's
@@ -110,7 +125,7 @@ ctest --test-dir build      # protocol + client checks, widget checks, both prog
 ```sh
 build/ircpp-gallery                                  # a live window
 build/ircpp-gallery --list                           # the scenes
-build/ircpp-gallery --png main.png --scene main      # one screenshot (--dark, --dpi, --size W H)
+build/ircpp-gallery --png main.png --scene main      # one screenshot (--dark, --theme, --dpi, --size W H)
 sh tools/shots.sh /tmp/ircpp                         # every scene, light and dark
 python3 tools/sheet.py /tmp/ircpp /tmp/sheets all    # contact sheets of them (needs Pillow)
 build/ircpp-gallery --headless                       # scripted self-check

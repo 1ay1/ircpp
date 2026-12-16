@@ -3,9 +3,9 @@
 //
 // Two halves:
 //
-//   * the WINDOW colours: named after GTK's theme colours (@theme_bg_color,
-//     @borders, @theme_selected_bg_color ...), Adwaita's values, drawn in
-//     the square, slightly gradient GTK2-era style;
+//   * the WINDOW colours and the way controls are drawn: the skin
+//     (skin.hpp: an engine plus a colour scheme; Clearlooks, GTK2's GNOME 2
+//     look, by default);
 //   * the TEXT colours: the palette (palette.hpp), used by the chat box
 //     and, with gui_ulist_style / gui_input_style on (the default), by the
 //     channel tree, the user list and the input box.
@@ -13,7 +13,7 @@
 // Plus the handful of prefs that change looks (named after the classic
 // gui_* / text_* settings, so a config can map onto them).
 
-#include "palette.hpp"
+#include "skin.hpp"
 
 #include <mayag/mayag.hpp>
 
@@ -23,31 +23,6 @@ namespace ircpp::ui {
 
 using namespace mayag;
 using namespace mayag::dsl;
-
-/// GTK theme colours, by their GTK CSS names
-struct Chrome {
-    Rgb bg;          ///< @theme_bg_color: windows, dialogs, the menu bar
-    Rgb fg;          ///< @theme_fg_color
-    Rgb base;        ///< @theme_base_color: entries, lists, menus
-    Rgb text;        ///< @theme_text_color
-    Rgb selected_bg; ///< @theme_selected_bg_color: the accent
-    Rgb selected_fg; ///< @theme_selected_fg_color
-    Rgb borders;     ///< @borders
-    Rgb dim;         ///< @insensitive_fg_color, .dim-label
-    Rgb destructive; ///< classic_css .destructive-action #c01c28
-    Rgb throttle;    ///< the throttle meter, #e5a50a
-};
-
-[[nodiscard]] constexpr Chrome chrome_light() {
-    return {.bg = hex(0xf6f5f4), .fg = hex(0x2e3436), .base = hex(0xffffff), .text = hex(0x000000),
-            .selected_bg = hex(0x3584e4), .selected_fg = hex(0xffffff), .borders = hex(0xcdc7c2),
-            .dim = hex(0x929595), .destructive = hex(0xc01c28), .throttle = hex(0xe5a50a)};
-}
-[[nodiscard]] constexpr Chrome chrome_dark() {
-    return {.bg = hex(0x353535), .fg = hex(0xeeeeec), .base = hex(0x2d2d2d), .text = hex(0xffffff),
-            .selected_bg = hex(0x15539e), .selected_fg = hex(0xffffff), .borders = hex(0x1b1b1b),
-            .dim = hex(0x919190), .destructive = hex(0xc01c28), .throttle = hex(0xe5a50a)};
-}
 
 /// The prefs that change how things look, with their defaults
 struct Prefs {
@@ -91,16 +66,37 @@ struct Look {
     Palette pal;
     Prefs   prefs{};
     bool    dark = false;
+    const Skin* skin = &skins().front();   ///< the engine and metrics the chrome is drawn with
 
-    float ui_size   = 13.0f;   ///< the GTK interface font
+    /// The platform's dialog font, in logical px (the DPI scale is applied
+    /// on top): 13 on macOS (the system font) and GTK, 12 on Windows
+    /// (Segoe UI 9pt at 96 dpi).
+#if defined(_WIN32)
+    float ui_size   = 12.0f;
+#else
+    float ui_size   = 13.0f;
+#endif
     float text_size = 13.0f;   ///< gui_text_font: "Menlo 13" / "Monospace 9"
     /// gtk-overlay-scrolling: GTK4's thin indicators that float over the
     /// content, or classic scrollbars that take their own 14px (what the
     /// macOS build shows)
     bool    overlay_scrollbars = false;
 
-    [[nodiscard]] static Look light() { return Look{chrome_light(), Palette::light(), {}, false}; }
-    [[nodiscard]] static Look dark_mode() { return Look{chrome_dark(), Palette::dark(), {}, true}; }
+    /// The look of theme `id` (skins(); unknown names get the default).
+    [[nodiscard]] static Look of(std::string_view id, bool dark) {
+        const Skin& s = find_skin(id);
+        return Look{dark ? s.dark : s.light, dark ? Palette::dark() : Palette::light(), {}, dark, &s};
+    }
+    [[nodiscard]] static Look light() { return of({}, false); }
+    [[nodiscard]] static Look dark_mode() { return of({}, true); }
+
+    // ── the engine ─────────────────────────────
+    [[nodiscard]] Engine engine() const { return skin->engine; }
+    [[nodiscard]] bool gtk2() const { return skin->engine == Engine::clearlooks; }
+    /// shade(bg, k): the engines' derived greys
+    [[nodiscard]] Rgb shade(float k) const { return ircpp::ui::shade(ui.bg, k); }
+    /// a classic scrollbar's width (0 with overlay scrollbars)
+    [[nodiscard]] float scrollbar_w() const { return overlay_scrollbars ? 0.0f : skin->scrollbar_w; }
 
     // ── derived colours ────────────────────────
     /// the channel tree / user list colours (gui_ulist_style)

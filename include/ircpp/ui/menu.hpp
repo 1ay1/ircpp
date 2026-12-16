@@ -53,6 +53,8 @@ struct MenuState {
     bool mac = false;          ///< accelerators read Cmd instead of Ctrl
     bool usermenu = false;     ///< gui_usermenu: the Usermenu menu is shown
     bool hide_version = false; ///< irc_hide_version (the Usermenu's toggle)
+    std::string theme;         ///< the skin in use (skins() id; empty: the default)
+    bool dark = false;         ///< its dark colour scheme
 };
 
 namespace detail {
@@ -111,6 +113,15 @@ inline std::string acc(const MenuState& s, std::string_view k) {
             E{E::submenu, "_Channel Switcher", {}, false, true, {rad("_Tabs", !s.tree), rad("T_ree", s.tree)}},
             E{E::submenu, "_Network Meters", {}, false, true, {
                 rad("Off", s.meters == 0), rad("Graph", s.meters == 1), rad("Text", s.meters == 2), rad("Both", s.meters == 3)}},
+            [&] {
+                // one radio per skin: menu_action finds the skin by its name
+                E t{E::submenu, "T_heme", {}, false, true, {}};
+                const Skin& cur = find_skin(s.theme);
+                for (const Skin& k : skins()) t.sub.push_back(rad(std::string{k.name}, &k == &cur));
+                t.sub.push_back(E::sep());
+                t.sub.push_back(chk("_Dark", s.dark));
+                return t;
+            }(),
             E::sep(),
             chk("_Fullscreen", s.fullscreen, "F11"),
         }},
@@ -201,15 +212,19 @@ struct NickInfo {
         const bool is_open = static_cast<int>(i) == open;
         const bool hov = u.hov(id, i);
         const float w = menubar_item_width(u, menus[i].title), hh = menubar_height(u);
-        // the underline is GTK's inset shadow: inside the item's 4px bottom padding
-        Node t = (z(h(label_c(u, menus[i].title, is_open ? k.selected_bg : k.fg)) | center | size(w, hh),
-                    box() | size(w, 3) | bg(is_open ? k.selected_bg : hov && open >= 0 ? k.borders : k.bg.fade(0.0f))
-                          | absolute(0, hh - 3))).build();
+        Node t = u.L.gtk2()
+            // GTK2: the open title is lit like a menu item
+            ? paint::menu_item(u.L, (h(label_c(u, menus[i].title, is_open ? k.selected_fg : k.fg)) | center | size(w, hh)).build(),
+                               is_open)
+            // the underline is GTK's inset shadow: inside the item's 4px bottom padding
+            : (z(h(label_c(u, menus[i].title, is_open ? k.selected_bg : k.fg)) | center | size(w, hh),
+                 box() | size(w, 3) | bg(is_open ? k.selected_bg : hov && open >= 0 ? k.borders : k.bg.fade(0.0f))
+                       | absolute(0, hh - 3))).build();
         t.style().id = node_id(id, i);
         t.style().cursor = CursorShape::pointer;
         items.push_back(std::move(t));
     }
-    return (h_list(std::move(items)) | fill_width() | bg(k.bg)).build();
+    return paint::menubar(u.L, (h_list(std::move(items)) | fill_width()).build());
 }
 
 struct MenuPaint {
@@ -218,6 +233,10 @@ struct MenuPaint {
 };
 
 [[nodiscard]] inline float menu_row_height(const Ui& u) { return std::max(17.0f, std::round(u.L.ui_size * 1.25f)) + 8.0f; }
+/// A separator row: GTK2's etched pair with 3px around it, else a hairline.
+[[nodiscard]] inline float menu_separator_height(const Ui& u) { return u.L.gtk2() ? 8.0f : 1.0f; }
+/// The space between a menu's edge and its rows (the border included).
+[[nodiscard]] inline float menu_inset(const Ui& u) { return u.L.gtk2() ? 3.0f : 1.0f; }
 
 /// One popover menu. Rows: id_of(id, i). Separators take no id.
 [[nodiscard]] inline Node menu_popup(const Ui& u, std::string_view id, const std::vector<MenuEntry>& items,
@@ -227,22 +246,17 @@ struct MenuPaint {
     std::vector<Node> rows;
     for (std::size_t i = 0; i < items.size(); ++i) {
         const MenuEntry& e = items[i];
-        if (e.kind == MenuEntry::separator) { rows.push_back(hline(k.borders)); continue; }
+        if (e.kind == MenuEntry::separator) {
+            rows.push_back(u.L.gtk2() ? (v(node(paint::separator(u.L))) | pad(3, 0)).build() : hline(k.borders));
+            continue;
+        }
         const bool hot = e.sensitive && (static_cast<int>(i) == p.hovered || u.hov(id, i) || static_cast<int>(i) == p.open_sub);
         const Rgb ink = !e.sensitive ? k.dim : hot ? k.selected_fg : k.fg;
         // the 30px gutter: check or radio at x = 8
         Node gutter = gap_box(30, 1);
-        if (e.kind == MenuEntry::check || e.kind == MenuEntry::radio) {
-            const bool radio = e.kind == MenuEntry::radio;
-            Node mark = e.on ? (radio ? (box() | size(6, 6) | pill | bg(k.selected_fg)).build()
-                                      : Node(text<"\u2713"> | glyph_size(11) | bold | fg(k.selected_fg)))
-                             : gap_box(0, 0);
-            gutter = (h(node(std::move(mark)) | center | size(14, 14)
-                          | bg(e.on ? k.selected_bg : k.base)
-                          | border(1, e.on ? (hot ? k.selected_fg.fade(0.6f) : k.selected_bg) : ink.fade(0.45f))
-                          | radius(radio ? 7.0f : 3.0f))
+        if (e.kind == MenuEntry::check || e.kind == MenuEntry::radio)
+            gutter = (h(node(paint::indicator(u.L, e.on, false, e.sensitive, e.kind == MenuEntry::radio, true, ink)))
                       | pad(0, 8, 0, 8) | width(30)).build();
-        }
         std::vector<Node> cells;
         cells.push_back(std::move(gutter));
         Node lbl = Node(label_c(u, e.label, (e.markup & MenuEntry::heading) && !hot ? hex(0x3344cc) : ink) | grow());
@@ -263,14 +277,13 @@ struct MenuPaint {
         if (!e.accel.empty())
             cells.push_back((text_owned(e.accel) | font(u.L.ui_size) | fg(hot ? k.selected_fg.fade(0.8f) : k.dim)
                              | margin(0, 0, 0, 24)).build());
-        if (e.kind == MenuEntry::submenu) cells.push_back((node(arrow_icon('r', ink, 14)) | margin(0, 0, 0, 16)).build());
-        Node row = (h_list(std::move(cells)) | align(Align::center) | pad(0, 8, 0, 0) | height(row_h) | fill_width()
-                    | bg(hot ? k.selected_bg : k.base.fade(0.0f))).build();
+        if (e.kind == MenuEntry::submenu) cells.push_back((node(paint::arrow(u.L, 'r', ink, 14)) | margin(0, 0, 0, 16)).build());
+        Node row = paint::menu_item(u.L, (h_list(std::move(cells)) | align(Align::center) | pad(0, 8, 0, 0) | height(row_h)
+                                          | fill_width()).build(), hot);
         if (e.sensitive) row.style().id = node_id(id, i);
         rows.push_back(std::move(row));
     }
-    // popover.menu { box-shadow: none }: just the 1px edge
-    return (v_list(std::move(rows)) | min_size(160, 0) | bg(k.base) | border(1, colors::black.fade(0.23f))).build();
+    return paint::menu_box(u.L, (v_list(std::move(rows)) | min_size(160, 0) | pad(menu_inset(u) - 1)).build());
 }
 
 }  // namespace ircpp::ui

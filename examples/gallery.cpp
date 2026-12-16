@@ -21,6 +21,7 @@ using namespace demo_state;
 namespace {
 std::string g_scene = "main";   // what --scene asked for, for the live window
 bool g_dark = false;
+std::string g_theme;            // --theme: a skins() id ("" the default)
 Vec2 g_size{960, 600};
 Vec2 g_pointer{};               // the last pointer position: where a right-click menu opens
 }  // namespace
@@ -47,7 +48,7 @@ struct Gallery {
 
     static Theme theme(const Model& m) { return look_of(m).theme(); }
     static Look look_of(const Model& m) {
-        Look L = m.dark ? Look::dark_mode() : Look::light();
+        Look L = Look::of(g_theme, m.dark);
         L.prefs = m.s.prefs;
         return L;
     }
@@ -138,6 +139,7 @@ int main(int argc, char** argv) {
         else if (a == "--all" && i + 1 < argc) all_dir = argv[++i];
         else if (a == "--scene" && i + 1 < argc) scene = argv[++i];
         else if (a == "--dark") dark = true;
+        else if (a == "--theme" && i + 1 < argc) g_theme = argv[++i];
         else if (a == "--headless") headless = true;
         else if (a == "--dpi" && i + 1 < argc) dpi = std::strtof(argv[++i], nullptr);
         else if (a == "--size" && i + 2 < argc) {
@@ -147,7 +149,8 @@ int main(int argc, char** argv) {
             for (const auto& s : scenes()) std::printf("%-14s %gx%g  %s\n", s.name, s.size.x, s.size.y, s.what);
             return 0;
         } else {
-            std::fprintf(stderr, "usage: %s [--png OUT --scene NAME [--dark] [--size W H] [--dpi S]] [--all DIR] [--list] [--headless]\n", argv[0]);
+            std::fprintf(stderr, "usage: %s [--png OUT --scene NAME [--dark] [--theme clearlooks|adwaita] [--size W H] [--dpi S]] "
+                                 "[--all DIR] [--list] [--headless]\n", argv[0]);
             return 2;
         }
     }

@@ -39,6 +39,7 @@ struct Settings {
     bool  skip_network_list = false;
     bool  favourites_only = false;
     bool  dark = false;
+    std::string theme;               ///< the look (a ui skin id); empty: the default
     bool  tree = true;               ///< the channel switcher: tree, or tabs
     bool  userlist = true, topicbar = true, menubar = true;
     float pane_left = 150, pane_right = 140;

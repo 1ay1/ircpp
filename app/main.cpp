@@ -54,6 +54,7 @@ Vec2 g_pointer{};   ///< the last pointer position: where a right-click menu ope
 /// What the command line asked for; init() starts the model from it.
 struct Startup {
     bool demo = false, dark = false;
+    std::string theme;             ///< --theme
     bool persist = false;          ///< read and write ~/.config/ircpp/ircpp.conf
     std::optional<core::NetworkConfig> connect;
 };
@@ -77,6 +78,7 @@ struct ClientApp {
             else std::fprintf(stderr, "ircpp: %s\n", s.error().c_str());
         }
         m.dark = m.dark || g_startup.dark;
+        if (!g_startup.theme.empty()) m.theme = g_startup.theme;
         m.netlist_open = !m.skip_network_list;
         Cmd c;
         if (g_startup.demo) {
@@ -96,7 +98,7 @@ struct ClientApp {
 
     // ── look ───────────────────────────────────────────────────────────
     static Look look_of(const Model& m) {
-        Look L = m.dark ? Look::dark_mode() : Look::light();
+        Look L = Look::of(m.theme, m.dark);
         L.prefs = m.prefs;
         return L;
     }
@@ -219,6 +221,8 @@ private:
         if (m.netlist_open) networks::refresh_list(m);
         if (m.editing) networks::refresh_editor(m);
         m.win.sess.throttle = 0;
+        m.win.menu.theme = m.theme;
+        m.win.menu.dark = m.dark;
         std::string t = window_title(look_of(m), m.win);
         if (m.client.sessions().empty()) t = "ircpp";
         if (t != m.title) {
@@ -346,6 +350,11 @@ private:
         else if (l == "User List") ms.userlist = !ms.userlist;
         else if (l == "User List Buttons") ms.ulist_buttons = !ms.ulist_buttons;
         else if (l == "Mode Buttons") ms.mode_buttons = !ms.mode_buttons;
+        else if (l == "Dark") { m.dark = !m.dark; networks::save(m); }
+        else if (const auto sk = std::ranges::find(skins(), std::string_view{l}, &Skin::name); sk != skins().end()) {
+            m.theme = std::string{sk->id};
+            networks::save(m);
+        }
         else if (l == "Tabs") ms.tree = false;
         else if (l == "Tree") ms.tree = true;
         else if (l == "Off") ms.meters = 0;
@@ -1075,6 +1084,7 @@ int main(int argc, char** argv) {
         if (a == "--demo") demo = true;
         else if (a == "--headless") headless = demo = true;
         else if (a == "--dark") dark = true;
+        else if (a == "--theme") g_startup.theme = next();
         else if (a == "--plain") plain = true;
         else if (a == "--png") png = next();
         else if (a == "--connect") connect = next();
@@ -1086,7 +1096,7 @@ int main(int argc, char** argv) {
         else {
             std::fprintf(stderr,
                          "usage: %s [--connect host[:port] [--nick N] [--join #chan] [--plain]]\n"
-                         "       %s --demo [--png OUT [--size W H] [--dpi S]] [--dark]\n"
+                         "       %s --demo [--png OUT [--size W H] [--dpi S]] [--dark] [--theme clearlooks|adwaita]\n"
                          "       %s --headless\n", argv[0], argv[0], argv[0]);
             return 2;
         }

@@ -184,7 +184,7 @@ namespace detail {
     float stamp_w = 0;
     const float indent = L.prefs.indent ? chat_indent(u, s.lines, stamp_w) : 0;
     const float lh = u.chat_line();
-    const float area_w = (area_width > 0 ? area_width : u.c.size.x * 0.6f) - (L.overlay_scrollbars ? 0.0f : 14.0f);
+    const float area_w = (area_width > 0 ? area_width : u.c.size.x * 0.6f) - L.scrollbar_w();
     // the message column: what's right of the indent, less xtext's right margin
     const float right_w = std::max(area_w - (L.prefs.indent ? indent : 0.0f) - 8.0f, 40.0f);
 

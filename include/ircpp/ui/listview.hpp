@@ -77,17 +77,16 @@ struct ListState {
             std::vector<Node> t;
             t.push_back(Node(text_owned(cols[c].title) | font(fs) | bold | fg(k.fg) | grow()));
             if (static_cast<int>(c) == s.sort_column) t.push_back(arrow_icon(s.ascending ? 'd' : 'u', k.fg.fade(0.7f), 14));
-            auto hb = h_list(std::move(t), 2) | align(Align::center) | pad(4, 6, 5, 6)
-                    | bg(u.hov(id_head, c) ? k.fg.fade(0.05f) : k.base.fade(0.0f));
-            Node hn = Node(std::move(hb));
+            Node hn = paint::header(u.L, (h_list(std::move(t), 2) | align(Align::center) | pad(4, 6, 5, 6)).build(),
+                                    u.hov(id_head, c));
             if (cols[c].expand) { hn.style().layout.grow = 1; hn.style().layout.shrink = 1; hn.style().layout.min_width = px(w[c]); }
             else hn.style().layout.width = px(w[c]);
             hn.style().id = node_id(id_head, c);
             heads.push_back(std::move(hn));
-            heads.push_back(vline(k.fg.fade(0.18f)));
+            heads.push_back(vline(paint::header_rule(u.L)));
         }
         lines.push_back((h_list(std::move(heads)) | fill_width()).build());
-        lines.push_back(hline(k.fg.fade(0.18f)));
+        lines.push_back(hline(paint::header_rule(u.L)));
     }
     const auto make_row = [&](std::size_t r) {
         const bool sel = std::find(s.selected.begin(), s.selected.end(), static_cast<int>(r)) != s.selected.end();
@@ -116,7 +115,8 @@ struct ListState {
             if (s.headers) cells.push_back(gap_box(1, 1));
         }
         Node row = (h_list(std::move(cells)) | fill_width()
-                    | bg(sel ? k.selected_bg : hov ? k.fg.fade(0.06f) : k.base.fade(0.0f))).build();
+                    | bg(hov && !sel && !u.L.gtk2() ? k.fg.fade(0.06f) : k.base.fade(0.0f))).build();
+        if (sel) row = paint::selected_row(u.L, std::move(row), k.selected_bg);
         row.style().id = node_id(id, r);
         return row;
     };

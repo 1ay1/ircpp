@@ -30,8 +30,8 @@ namespace ircpp::ui {
 /// The default size of each window.
 [[nodiscard]] inline Vec2 window_size(std::string_view which) {
     if (which == "main") return {640, 400};
-    if (which == "network-list") return {420, 560};
-    if (which == "network-edit") return {470, 590};
+    if (which == "network-list") return {400, 560};
+    if (which == "network-edit") return {440, 600};
     if (which == "preferences") return {740, 600};
     if (which == "channel-list") return {640, 480};
     if (which == "ban-list") return {700, 300};
@@ -48,6 +48,39 @@ namespace ircpp::ui {
     if (which == "keys") return {600, 360};
     if (which == "bouncer") return {560, 420};
     return {500, 360};
+}
+
+// ── Dialog grid ─────────────────────────────────────────────────────────
+//
+// One set of measurements for every dialog, so their edges, labels and
+// buttons line up with each other.
+
+namespace form {
+inline constexpr float edge = 14;            ///< window padding
+inline constexpr float label_w = 100;        ///< the caption column of a form
+inline constexpr float row_gap = 6;          ///< between rows
+inline constexpr float column_gap = 8;       ///< between a caption and its control, between buttons
+inline constexpr float under_heading = 8;    ///< a section heading and its first row
+inline constexpr float section_gap = 16;     ///< between sections
+inline constexpr float button_w = 84;        ///< the narrowest push button
+
+[[nodiscard]] inline auto space(float hgt) { return box() | size(0, hgt); }
+
+/// The height of a column of `n` push buttons: a list beside them is never shorter.
+[[nodiscard]] inline float buttons_h(const Ui& u, int n) { return n * u.L.skin->control_h + (n - 1) * row_gap; }
+
+/// A rule and the row of buttons at the foot of a dialog.
+template <class Row>
+[[nodiscard]] Node actions(const Ui& u, Row&& row) {
+    return (v(space(12), node(paint::separator(u.L)), space(12), std::forward<Row>(row))).build();
+}
+}  // namespace form
+
+/// "Caption:  [control.........]" on the form grid.
+[[nodiscard]] inline Node form_row(const Ui& u, std::string_view lbl, Node control, bool sensitive = true) {
+    return (h(label_c(u, lbl, sensitive ? u.L.ui.fg : u.L.ui.dim) | width(form::label_w),
+              node(std::move(control)) | grow(1, 1))
+            | gap(form::column_gap) | align(Align::center)).build();
 }
 
 // ── Network List ────────────────────────────────────────────────────────
@@ -67,12 +100,8 @@ struct NetworkListState {
 
 [[nodiscard]] inline Node network_list(const Ui& u, const NetworkListState& s) {
     const auto row = [&](std::string_view lbl, std::string_view value, std::size_t i) {
-        return (h(label(u, lbl) | width(110), node(entry(u, "nl-user", value, {.focused = s.focus == static_cast<int>(i)}, i)))
-                | gap(4) | align(Align::center) | fill_width()).build();
+        return form_row(u, lbl, entry(u, "nl-user", value, {.focused = s.focus == static_cast<int>(i)}, i));
     };
-    Node user_info = (v(node(row("_Nick name:", s.nick1, 0)), node(row("Second choice:", s.nick2, 1)),
-                        node(row("Third choice:", s.nick3, 2)), node(row("_User name:", s.user, 3)))
-                      | gap(2) | pad(8) | fill_width()).build();
     ListState ls;
     for (const auto& n : s.networks) ls.rows.push_back({n});
     ls.selected = {s.selected};
@@ -84,23 +113,27 @@ struct NetworkListState {
     ls.edit_text = s.edit_text;
     Node list = list_view(u, "nl-net", "nl-head", {{"Network", 0, true}}, ls);
     const auto side_btn = [&](std::string_view l, std::size_t i) {
-        return button(u, "nl-btn", l, {.min_width = 85}, i);
+        return button(u, "nl-btn", l, {.min_width = form::button_w}, i);
     };
     Node buttons = (v(node(side_btn("_Add", 0)), node(side_btn("_Remove", 1)), node(side_btn("_Edit\u2026", 2)),
                       node(side_btn("_Sort", 3)), node(side_btn("_Favor", 4)), node(side_btn("_Bouncer\u2026", 5)))
-                    | gap(3)).build();
-    Node nets = (v(h(node(list) | grow(1, 1) | min_size(0, 0), node(std::move(buttons))) | gap(3) | grow(1, 1) | min_size(0, 0),
-                   h(node(check(u, "nl-skip", s.skip, "Skip network list on startup")),
-                     node(check(u, "nl-fav", s.favourites_only, "Show favorites only"))) | gap(12))
-                 | gap(2) | pad(8) | grow(1, 1) | min_size(0, 0) | fill_width()).build();
-    return (v(heading(u, "User Information"), node(std::move(user_info)),
-              heading(u, "Networks"),
-              node(entry(u, "nl-find", s.filter, {.placeholder = "Find a network", .focused = s.focus == 4})) | margin(4, 8, 0, 8),
-              node(std::move(nets)),
-              node(hline(u.L.ui.borders)),
-              h(spacer(), node(button(u, "nl-close", "_Close", {.min_width = 85})),
-                node(button(u, "nl-connect", "C_onnect", {.is_default = true, .min_width = 85}))) | gap(6) | pad(8))
-            | pad(4) | fill_both() | bg(u.L.ui.bg)).build();
+                    | gap(form::row_gap)).build();
+    return (v(heading(u, "User Information"), form::space(form::under_heading),
+              v(node(row("_Nick name:", s.nick1, 0)), node(row("Second choice:", s.nick2, 1)),
+                node(row("Third choice:", s.nick3, 2)), node(row("_User name:", s.user, 3))) | gap(form::row_gap),
+              form::space(form::section_gap),
+              heading(u, "Networks"), form::space(form::under_heading),
+              node(entry(u, "nl-find", s.filter, {.placeholder = "Find a network", .focused = s.focus == 4})),
+              form::space(form::row_gap),
+              h(node(list) | grow(1, 1) | min_size(0, form::buttons_h(u, 6)), node(std::move(buttons)))
+                  | gap(form::column_gap) | grow(1, 1),   // never shorter than its buttons
+              form::space(form::row_gap + 2),
+              node(check(u, "nl-fav", s.favourites_only, "Show favorites only")),
+              node(check(u, "nl-skip", s.skip, "Skip network list on startup")),
+              node(form::actions(u, h(spacer(), node(button(u, "nl-close", "_Close", {.min_width = form::button_w})),
+                                      node(button(u, "nl-connect", "C_onnect", {.is_default = true, .min_width = form::button_w})))
+                                    | gap(form::column_gap))))
+            | pad(form::edge) | fill_both() | bg(u.L.ui.bg)).build();
 }
 
 // ── Edit Network ────────────────────────────────────────────────────────
@@ -132,37 +165,38 @@ struct NetworkEditState {
     ls.edit_row = s.edit_row;
     ls.edit_col = s.edit_col;
     ls.edit_text = s.edit_text;
-    Node page = (v(node(list_view(u, "ne-list", "ne-head", cols, ls)) | grow(1, 1) | min_size(0, 80),
-                   node(notebook_tabs(u, "ne-tab", {"Servers", "Autojoin channels", "Connect commands"},
-                                      static_cast<std::size_t>(s.tab), true)))).build();
-    Node side = (v(node(button(u, "ne-btn", "_Add", {.min_width = 85}, 0)), node(button(u, "ne-btn", "_Remove", {.min_width = 85}, 1)),
-                   node(button(u, "ne-btn", "_Edit", {.min_width = 85}, 2)))
-                 | gap(3) | pad(3)).build();
+    Node tabs = notebook_tabs(u, "ne-tab", {"Servers", "Autojoin channels", "Connect commands"},
+                              static_cast<std::size_t>(s.tab));
+    Node side = (v(node(button(u, "ne-btn", "_Add", {.min_width = form::button_w}, 0)),
+                   node(button(u, "ne-btn", "_Remove", {.min_width = form::button_w}, 1)),
+                   node(button(u, "ne-btn", "_Edit", {.min_width = form::button_w}, 2)))
+                 | gap(form::row_gap)).build();
     const bool g = s.global_info;
     const auto field = [&](std::string_view lbl, std::string_view value, std::size_t i, bool sens, bool pw = false) {
-        return (h(label_c(u, lbl, sens ? u.L.ui.fg : u.L.ui.dim) | width(110),
-                  node(entry(u, "ne-entry", value, {.focused = s.focus == static_cast<int>(i), .sensitive = sens, .password = pw}, i)))
-                | gap(8) | align(Align::center) | fill_width()).build();
+        return form_row(u, lbl, entry(u, "ne-entry", value, {.focused = s.focus == static_cast<int>(i), .sensitive = sens, .password = pw}, i), sens);
+    };
+    const auto picker = [&](std::string_view lbl, std::string_view id, std::string_view value) {
+        return form_row(u, lbl, combo(u, id, value));
     };
     const auto chk = [&](std::string_view l, bool on, std::size_t i) { return check(u, "ne-check", on, l, true, i); };
-    Node opts = (v(node(chk("Connect to selected server only", s.selected_only, 0)),
-                   node(chk("Connect to this network automatically", s.autoconnect, 1)),
-                   node(chk("Bypass proxy server", s.bypass_proxy, 2)),
-                   node(chk("Use SSL for all the servers on this network", s.ssl, 3)),
-                   node(chk("Accept invalid SSL certificates", s.invalid_certs, 4)),
-                   node(chk("Use global user information", s.global_info, 5)),
-                   node(field("_Nick name:", s.nick, 0, !g)), node(field("Second choice:", s.nick2, 1, !g)),
-                   node(field("Rea_l name:", s.real, 2, !g)), node(field("_User name:", s.user, 3, !g)),
-                   h(label(u, "Login method:") | width(110), node(combo(u, "ne-login", s.login))) | gap(8) | align(Align::center),
-                   node(field("Password:", s.password, 4, true, true)),
-                   h(label(u, "Character set:") | width(110), node(entry(u, "ne-entry", s.charset, {}, 5)),
-                     node(combo(u, "ne-charset", "", true, 32))) | gap(8) | align(Align::center))
-                 | gap(2) | pad(0, 4) | fill_width()).build();
-    return (v(h(node(std::move(page)) | grow(1, 1) | min_size(0, 0), node(std::move(side))) | grow(1, 1) | min_size(0, 0) | pad(4),
-              node(std::move(opts)),
-              node(hline(u.L.ui.borders)) | margin(8, 0),
-              h(spacer(), node(button(u, "ne-close", "_Close", {.is_default = true, .min_width = 85}))))
-            | pad(4) | fill_both() | bg(u.L.ui.bg)).build();
+    return (v(node(std::move(tabs)), form::space(form::column_gap),
+              h(node(list_view(u, "ne-list", "ne-head", cols, ls)) | grow(1, 1) | min_size(0, form::buttons_h(u, 3)), node(std::move(side)))
+                  | gap(form::column_gap) | grow(1, 1),   // never shorter than its buttons
+              form::space(form::section_gap - 4),
+              v(node(chk("Connect to selected server only", s.selected_only, 0)),
+                node(chk("Connect to this network automatically", s.autoconnect, 1)),
+                node(chk("Bypass proxy server", s.bypass_proxy, 2)),
+                node(chk("Use SSL for all the servers on this network", s.ssl, 3)),
+                node(chk("Accept invalid SSL certificates", s.invalid_certs, 4)),
+                node(chk("Use global user information", s.global_info, 5))) | gap(1),
+              form::space(form::section_gap - 4),
+              v(node(field("_Nick name:", s.nick, 0, !g)), node(field("Second choice:", s.nick2, 1, !g)),
+                node(field("Rea_l name:", s.real, 2, !g)), node(field("_User name:", s.user, 3, !g)),
+                node(picker("Login method:", "ne-login", s.login)),
+                node(field("Password:", s.password, 4, true, true)),
+                node(picker("Character set:", "ne-charset", s.charset))) | gap(form::row_gap),
+              node(form::actions(u, h(spacer(), node(button(u, "ne-close", "_Close", {.is_default = true, .min_width = form::button_w}))))))
+            | pad(form::edge) | fill_both() | bg(u.L.ui.bg)).build();
 }
 
 // ── Preferences ─────────────────────────────────────────────────────────

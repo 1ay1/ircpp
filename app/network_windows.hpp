@@ -24,6 +24,7 @@ namespace ircpp::app::networks {
     s.skip_network_list = m.skip_network_list;
     s.favourites_only = m.netlist.favourites_only;
     s.dark = m.dark;
+    s.theme = m.theme;
     s.tree = m.win.menu.tree;
     s.userlist = m.win.menu.userlist;
     s.topicbar = m.win.menu.topicbar;
@@ -41,6 +42,7 @@ inline void apply_settings(Model& m, const core::Settings& s) {
     m.netlist.skip = s.skip_network_list;
     m.netlist.favourites_only = s.favourites_only;
     m.dark = s.dark;
+    if (!s.theme.empty()) m.theme = s.theme;
     m.win.menu.tree = s.tree;
     m.win.menu.userlist = s.userlist;
     m.win.menu.topicbar = s.topicbar;

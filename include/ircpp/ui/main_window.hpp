@@ -87,19 +87,33 @@ namespace detail {
 /// GtkPaned's handle extends its input area). id_of("pane", i).
 [[nodiscard]] inline Node pane_handle_v(const Ui& u, std::size_t i) {
     const bool hot = u.hov("pane", i) || u.prs("pane", i);
+    if (u.L.gtk2()) {
+        // GtkPaned's 6px handle in the window colour, three grip dots mid-way
+        std::vector<Node> dots;
+        for (int d = 0; d < 3; ++d)
+            dots.push_back((box() | size(2, 2) | bg(u.L.shade(hot ? 0.4f : 0.55f))
+                            | shadow(0, colors::white.fade(u.L.dark ? 0.1f : 0.8f), {1, 1})).build());
+        Node n = (v_list(std::move(dots), 2) | center | width(6) | fill_height() | bg(u.L.ui.bg)).build();
+        n.style().id = node_id("pane", i);
+        n.style().cursor = CursorShape::col_resize;
+        return n;
+    }
     Node hit = (box() | size(px(9), pct(100)) | absolute(-4, 0)).build();
     hit.style().id = node_id("pane", i);
     hit.style().cursor = CursorShape::col_resize;
     return (z(box() | width(1) | fill_height() | bg(hot ? mix(u.L.ui.borders, u.L.ui.fg, 0.3f) : u.L.ui.borders), node(std::move(hit)))
             | width(1) | fill_height()).build();
 }
-[[nodiscard]] inline Node pane_handle_h(const Ui& u) { return hline(u.L.ui.borders); }
+[[nodiscard]] inline Node pane_handle_h(const Ui& u) {
+    if (u.L.gtk2()) return (box() | height(4) | bg(u.L.ui.bg)).build();
+    return hline(u.L.ui.borders);
+}
 
 /// y of row `i` in a menu popup
 [[nodiscard]] inline float menu_row_y(const Ui& u, const std::vector<MenuEntry>& items, int i) {
-    float y = 1;   // the border
+    float y = menu_inset(u);   // the border and padding
     for (int k = 0; k < i && k < static_cast<int>(items.size()); ++k)
-        y += items[static_cast<std::size_t>(k)].kind == MenuEntry::separator ? 1.0f : menu_row_height(u);
+        y += items[static_cast<std::size_t>(k)].kind == MenuEntry::separator ? menu_separator_height(u) : menu_row_height(u);
     return y;
 }
 
@@ -109,7 +123,7 @@ namespace detail {
         float x = 30 + u.advance(mnemonic_strip(e.label), u.L.ui_size, false) + 8;
         if (!e.accel.empty()) x += 24 + u.advance(e.accel, u.L.ui_size, false);
         if (e.kind == MenuEntry::submenu) x += 30;
-        w = std::max(w, std::ceil(x) + 2);
+        w = std::max(w, std::ceil(x) + 2 * menu_inset(u));
     }
     return w;
 }
@@ -132,7 +146,7 @@ namespace detail {
         if (win.y > 0 && p.y + mh > win.y) p.y = std::max(win.y - mh, 0.0f);
         return p;
     };
-    const auto height_of = [&](const std::vector<MenuEntry>& m) { return detail::menu_row_y(u, m, static_cast<int>(m.size())) + 1; };
+    const auto height_of = [&](const std::vector<MenuEntry>& m) { return detail::menu_row_y(u, m, static_cast<int>(m.size())) + menu_inset(u); };
     at = fit(at, w, height_of(items), -1);
     Node m = menu_popup(u, id, items, {.hovered = hover, .open_sub = sub});
     m.style().layout.width = px(w);

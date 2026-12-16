@@ -104,6 +104,7 @@ struct Model {
     MainWindowState win;
     Prefs           prefs;
     bool            dark = false;
+    std::string     theme;          ///< ui::skins() id; empty: the default
     Rows            rows;
     ViewSync        synced;
     std::string     title;

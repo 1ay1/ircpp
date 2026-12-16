@@ -19,6 +19,7 @@
 // insensitive controls get no id, so they can't be hovered or clicked.
 
 #include "icons.hpp"
+#include "paint.hpp"
 #include <ircpp/irc/format.hpp>
 #include "base.hpp"
 
@@ -57,35 +58,17 @@ struct ButtonOpts {
     float min_width   = 0;       ///< dialog buttons: 85
     float pad_x       = 9;       ///< text-button 9px; the nick/tab buttons 4px
     float pad_y       = 2;
-    float min_height  = 19;
+    float min_height  = -1;      ///< the content's; -1: the theme's button height
     std::optional<Node> icon{};  ///< drawn before the label
 };
 
 [[nodiscard]] inline Node button_face(const Ui& u, Node content, bool hov, bool down, const ButtonOpts& o) {
-    const Chrome& k = u.L.ui;
-    Rgb top = mix(k.bg, colors::white, 0.07f), bot = mix(k.bg, colors::black, 0.05f);
-    if (down)      { top = mix(k.bg, colors::black, 0.12f); bot = mix(k.bg, colors::black, 0.04f); }
-    else if (hov)  { top = mix(k.bg, colors::white, 0.12f); bot = mix(k.bg, colors::black, 0.02f); }
-    Rgb edge = k.borders;
-    if (o.destructive) {
-        const Rgb f = down ? hex(0xa51d2d) : hov ? hex(0xd42a35) : k.destructive;
-        top = bot = f;
-        edge = hex(0xa51d2d);
-    }
-    if (!o.sensitive) { top = top.fade(0.6f); bot = bot.fade(0.6f); edge = edge.fade(0.6f); }
-    if (o.is_default && !o.destructive) edge = k.selected_bg;
-
-    auto n = node(std::move(content)) | center
-           | pad(o.pad_y, o.pad_x) | min_size(o.min_width, o.min_height + 2 * o.pad_y + 2)
-           | radius(3);
-    if (o.flat && !hov && !down && !o.checked) return Node(std::move(n));
-    if (o.is_default && !o.destructive)
-        return Node(std::move(n) | linear_gradient(top, bot) | border(1, edge)
-                    | inner_shadow(1.5f, k.selected_bg.fade(0.35f), {0, 0}));
-    if (o.checked)
-        return Node(std::move(n) | linear_gradient(top, bot) | border(1, edge)
-                    | inner_shadow(1.0f, colors::black.fade(0.45f), {1, 1}));
-    return Node(std::move(n) | linear_gradient(top, bot) | border(1, edge));
+    const float mh = o.min_height < 0 ? u.L.skin->control_h : o.min_height + 2 * o.pad_y + 2;
+    Node n = (node(std::move(content)) | center | pad(o.pad_y, o.pad_x) | min_size(o.min_width, mh)
+              | radius(u.L.skin->radius)).build();
+    if (o.flat && !hov && !down && !o.checked) return n;
+    return paint::button(u.L, std::move(n), paint::state_of(o.sensitive, hov, down || o.checked),
+                         o.is_default, o.destructive);
 }
 
 [[nodiscard]] inline Node button(const Ui& u, std::string_view id, std::string_view text_,
@@ -116,10 +99,10 @@ struct ButtonOpts {
     return (h_list(std::move(slots)) | pad(margin_px) | fill_width()).build();
 }
 
-/// A tooltip: alpha(@theme_bg_color, .97), 1px @borders, no shadow.
+/// A tooltip: GTK2's yellow note with a black edge, or the flat GTK3 one.
 [[nodiscard]] inline Node tooltip(const Ui& u, std::string_view text_) {
-    return (h(text_owned(std::string{text_}) | font(u.L.ui_size) | fg(u.L.ui.fg) | wrap_text | max_size(360, 2000))
-            | pad(6, 10) | radius(6) | bg(u.L.ui.bg.fade(0.97f)) | border(1, u.L.ui.borders)).build();
+    return paint::tooltip(u.L, (h(text_owned(std::string{text_}) | font(u.L.ui_size) | fg(u.L.ui.tooltip_fg)
+                                  | wrap_text | max_size(360, 2000))).build());
 }
 
 /// The row of buttons at the bottom of a dialog (its action area):
@@ -208,11 +191,10 @@ namespace detail {
     std::vector<Node> row;
     row.push_back((h_list(std::move(kids)) | align(Align::center) | grow() | clip).build());
     if (o.error) row.push_back(error_icon(14));
-    auto n = h_list(std::move(row), 4) | align(Align::center) | pad(0, 5) | min_size(0, 24)
-           | bg(bgc) | border(1, focus && !is_input ? L.ui.selected_bg : L.ui.borders)
-           | radius(is_input ? 0.0f : 2.0f)
-           | cursor(CursorShape::text);
-    Node e = is_input ? Node(std::move(n)) : Node(std::move(n) | inner_shadow(0.0f, colors::black.fade(0.14f), {0, 1}));
+    Node n = (h_list(std::move(row), 4) | align(Align::center) | pad(0, 5)
+              | min_size(0, is_input ? 24.0f : L.skin->control_h - (L.gtk2() ? 0.0f : 1.0f))
+              | cursor(CursorShape::text)).build();
+    Node e = paint::field(L, std::move(n), bgc, focus && !is_input, o.sensitive, is_input);
     if (o.width > 0) e.style().layout.width = px(o.width);
     else { e.style().layout.grow = 1.0f; e.style().layout.shrink = 1.0f; }
     if (o.sensitive) e.style().id = id64;
@@ -222,14 +204,7 @@ namespace detail {
 // ── check and radio ─────────────────────────────────────────────────────
 
 [[nodiscard]] inline Node check_box(const Ui& u, bool on, bool hov, bool sensitive, bool radio) {
-    const Chrome& k = u.L.ui;
-    const Rgb edge = on ? k.selected_bg : hov ? k.selected_bg : k.text.fade(0.55f);
-    Node mark = on ? (radio ? (box() | size(5, 5) | pill | bg(k.selected_fg)).build()
-                            : Node(text<"\u2713"> | glyph_size(11) | bold | fg(k.selected_fg)))
-                   : gap_box(0, 0);
-    auto b = node(std::move(mark)) | center | size(13, 13) | bg(on ? k.selected_bg : k.base)
-           | border(1, edge) | radius(radio ? 6.5f : 2.0f);
-    return sensitive ? Node(std::move(b)) : Node(std::move(b) | opacity(0.5f));
+    return paint::indicator(u.L, on, hov, sensitive, radio);
 }
 
 [[nodiscard]] inline Node check(const Ui& u, std::string_view id, bool on, std::string_view caption,
@@ -237,9 +212,9 @@ namespace detail {
     const auto id64 = detail::nid(id, i);
     const bool hov = sensitive && u.hovered(id64);
     std::vector<Node> kids;
-    kids.push_back((node(check_box(u, on, hov, sensitive, radio)) | margin(0, 0, 0, 3)).build());
+    kids.push_back(check_box(u, on, hov, sensitive, radio));
     if (!caption.empty()) kids.push_back(Node(label_c(u, caption, sensitive ? u.L.ui.fg : u.L.ui.dim)));
-    Node n = (h_list(std::move(kids), 6) | align(Align::center) | pad(2, 2)).build();
+    Node n = (h_list(std::move(kids), 7) | align(Align::center) | pad(2, 0)).build();
     if (sensitive) { n.style().id = id64; n.style().cursor = CursorShape::pointer; }
     return n;
 }
@@ -255,6 +230,25 @@ namespace detail {
     const Chrome& k = u.L.ui;
     const auto id64 = detail::nid(id, i);
     const Rgb ink = sensitive ? k.text : k.dim;
+    if (u.L.gtk2()) {
+        // GTK2: the entry, then the up and down arrows stacked in button bevels
+        const float hh = u.L.skin->control_h;
+        const auto part = [&](char dir, std::size_t which) {
+            const bool hov = sensitive && u.hovered(node_id(id, which)), down = sensitive && u.pressed(node_id(id, which));
+            Node a = (node(paint::arrow(u.L, dir, ink, 9)) | center | width(17) | grow(1, 1)).build();
+            Node b = paint::button(u.L, std::move(a), paint::state_of(sensitive, hov, down));
+            b.style().corners = Corners{0};
+            if (sensitive) b.style().id = node_id(id, which);
+            return b;
+        };
+        Node text_part = (h(text_owned(std::string{value}) | font(u.L.ui_size) | fg(ink)) | align(Align::center)
+                          | pad(0, 5) | min_size(u.L.ui_size * 3, 0) | grow()).build();
+        Node n = paint::field(u.L, (h(node(std::move(text_part)), v(node(part('u', part_inc)), node(part('d', part_dec))) | width(17))
+                                    | height(hh) | clip).build(),
+                              k.base, u.focused(id64), sensitive);
+        if (sensitive) n.style().id = id64;
+        return n;
+    }
     const auto part = [&](const char* g, std::size_t which) {
         const bool hov = sensitive && u.hovered(node_id(id, which));
         Node b = (h(text_owned(g) | glyph_size(10) | fg(ink)) | center | size(14, 22)
@@ -272,14 +266,19 @@ namespace detail {
     return n;
 }
 
-/// A GtkDropDown: the button look with the value and a pan-down arrow.
+/// A combo box: the button look with the value and an arrow (GTK2 puts an
+/// etched rule between them).
 [[nodiscard]] inline Node combo(const Ui& u, std::string_view id, std::string_view value,
                                 bool sensitive = true, float width_px = 0, std::size_t i = no_index) {
     const auto id64 = detail::nid(id, i);
     const bool hov = sensitive && u.hovered(id64);
     const Rgb ink = sensitive ? u.L.ui.fg : u.L.ui.dim;
-    Node content = (h(label_c(u, value, ink) | grow(), node(arrow_icon('d', ink, 14)))
-                    | gap(6) | align(Align::center) | fill_width()).build();
+    Node content = u.L.gtk2()
+        ? (h(label_c(u, value, ink) | grow(), node(paint::separator(u.L, true)) | height(u.L.skin->control_h - 10),
+             node(paint::arrow(u.L, 'd', ink, 12)))
+           | gap(5) | align(Align::center) | grow()).build()
+        : (h(label_c(u, value, ink) | grow(), node(arrow_icon('d', ink, 14)))
+           | gap(6) | align(Align::center) | grow()).build();
     ButtonOpts o{.sensitive = sensitive, .pad_x = 6};
     Node b = button_face(u, std::move(content), hov, sensitive && u.pressed(id64), o);
     if (width_px > 0) b.style().layout.width = px(width_px);
@@ -303,10 +302,52 @@ namespace detail {
 
 // ── notebook tabs ───────────────────────────────────────────────────────
 
-/// The tab row of a GtkNotebook. `bottom`: tabs under the page (the Edit
-/// Network dialog puts them there), so the accent bar goes on top.
+namespace detail {
+/// GTK2 tabs: boxes with rounded outer corners; the current one is the page's
+/// colour, taller, and open towards the page.
+[[nodiscard]] inline Node boxed_tabs(const Ui& u, std::string_view id, const std::vector<std::string>& tabs,
+                                     std::size_t active, bool bottom) {
+    const Look& L = u.L;
+    const Rgb rule = L.shade(0.665f);
+    const float r = L.skin->radius, tab_h = std::round(L.ui_size * 1.25f) + 11;
+    // every cell is its tab over (or under) a stretch of the page's top rule;
+    // the current tab's stretch is the page colour, so it opens into the page
+    const auto rule_under = [&](Rgb c) { return (box() | height(1) | bg(c)).build(); };
+    const auto column = [&](Node top, Node bot) {
+        return (v(node(std::move(top)), node(std::move(bot))) | align(Align::stretch)).build();
+    };
+    std::vector<Node> row;
+    const auto lead = [&] { return (box() | width(2) | height(tab_h)).build(); };
+    row.push_back(bottom ? column(rule_under(rule), lead()) : column(lead(), rule_under(rule)));
+    for (std::size_t i = 0; i < tabs.size(); ++i) {
+        const bool on = i == active, hov = !on && u.hov(id, i);
+        const Rgb fill = on ? L.ui.bg : hov ? L.shade(0.98f) : L.shade(0.9f);
+        const float hh = on ? tab_h : tab_h - 2;
+        Node t = (h(label_c(u, tabs[i], L.ui.fg)) | center | pad(0, 10) | height(hh)
+                  | radius(bottom ? 0.0f : r, bottom ? 0.0f : r, bottom ? r : 0.0f, bottom ? r : 0.0f)
+                  | linear_gradient(bottom ? shade(fill, 0.97f) : shade(fill, on ? 1.04f : 1.02f),
+                                    bottom ? shade(fill, on ? 1.04f : 1.02f) : shade(fill, 0.97f))
+                  | border(1, rule)).build();
+        if (on)   // hide the tab's own edge on the page side
+            t = (z(node(std::move(t)), box() | size(pct(100), px(1)) | bg(L.ui.bg) | absolute(0, bottom ? 0.0f : hh - 1))).build();
+        Node face = (v(node(std::move(t))) | justify(bottom ? Justify::start : Justify::end) | height(tab_h)).build();
+        Node cell = bottom ? column(rule_under(on ? L.ui.bg : rule), std::move(face))
+                           : column(std::move(face), rule_under(on ? L.ui.bg : rule));
+        cell.style().id = node_id(id, i);
+        cell.style().cursor = CursorShape::pointer;
+        row.push_back(std::move(cell));
+    }
+    Node rest = (box() | height(tab_h)).build();
+    row.push_back((bottom ? column(rule_under(rule), std::move(rest)) : column(std::move(rest), rule_under(rule))) );
+    row.back().style().layout.grow = 1;
+    return (h_list(std::move(row)) | fill_width()).build();
+}
+}  // namespace detail
+
+/// The tab row of a notebook. `bottom`: tabs under the page.
 [[nodiscard]] inline Node notebook_tabs(const Ui& u, std::string_view id, const std::vector<std::string>& tabs,
                                         std::size_t active, bool bottom = false) {
+    if (u.L.gtk2()) return detail::boxed_tabs(u, id, tabs, active, bottom);
     const Chrome& k = u.L.ui;
     std::vector<Node> row;
     for (std::size_t i = 0; i < tabs.size(); ++i) {
@@ -330,11 +371,45 @@ namespace detail {
 
 // ── scrollbar, meter ────────────────────────────────────────────────────
 
-/// A classic scrollbar (gtk-overlay-scrolling off, as the macOS build and
-/// most GTK2-era setups show it): a 14px trough with a 1px rule on its left
-/// and an 8px grey slider in it, full length when there's nothing to scroll.
-/// The slider is id_of(id, 0), the trough id_of(id).
+namespace detail {
+/// GTK2's scrollbar: stepper buttons at both ends, a sunken trough, and a
+/// bevelled slider (tinted with the accent when the skin colorizes it)
+/// carrying three grip lines.
+[[nodiscard]] inline Node gtk2_vscrollbar(const Ui& u, const ScrollState& s, std::string_view id) {
+    const Look& L = u.L;
+    const float w = L.skin->scrollbar_w;
+    const float track = std::max(s.viewport.y - 2 * w, 0.0f);
+    float len = track, y = 0;
+    if (s.scrollable_y() && s.viewport.y > 0) {
+        len = std::max(track * s.visible_fraction().y, 21.0f);
+        y = (track - len) * s.progress().y;
+    }
+    const bool hov = !id.empty() && (u.hov(id, 0) || u.prs(id, 0));
+    const Rgb tint = L.skin->colorize_scrollbar ? L.ui.selected_bg : L.ui.bg;
+    const Rgb fill = hov ? shade(tint, 1.08f) : tint;
+    const Rgb e = L.skin->colorize_scrollbar ? shade(tint, 0.6f) : paint::edge(L);
+    std::vector<Node> grips;
+    for (int g = 0; g < 3; ++g)
+        grips.push_back((v(box() | size(7, 1) | bg(shade(fill, 0.75f)), box() | size(7, 1) | bg(shade(fill, 1.2f)))).build());
+    Node slider = (v_list(std::move(grips), 1) | center | size(w, len) | radius(L.skin->radius)
+                   | linear_gradient(shade(fill, 1.08f), shade(fill, 0.94f), {0, 0}, {1, 0}) | border(1, e)
+                   | inner_shadow(0, colors::white.fade(0.35f), {1, 1}) | absolute(0, y)).build();
+    if (!id.empty()) slider.style().id = node_id(id, 0);
+    const auto stepper = [&](char dir) {
+        return paint::button(L, (h(node(paint::arrow(L, dir, L.ui.fg, 10))) | center | size(w, w)).build(), paint::State::normal);
+    };
+    Node trough = (z(box() | size(pct(100), pct(100)) | bg(L.shade(0.88f)) | border(1, L.shade(0.7f)), std::move(slider))
+                   | width(w) | grow(1, 1) | min_size(0, 0)).build();
+    if (!id.empty()) trough.style().id = node_id(id);
+    return (v(node(stepper('u')), node(std::move(trough)), node(stepper('d'))) | width(w) | fill_height()).build();
+}
+}  // namespace detail
+
+/// A classic scrollbar (gtk-overlay-scrolling off): GTK2's stepper bar, or
+/// a 14px trough with an 8px grey slider. The slider is id_of(id, 0), the
+/// trough id_of(id).
 [[nodiscard]] inline Node vscrollbar(const Ui& u, const ScrollState& s, Rgb ink, Rgb trough_bg, std::string_view id = {}) {
+    if (u.L.gtk2()) return detail::gtk2_vscrollbar(u, s, id);
     const float track = std::max(s.viewport.y - 6.0f, 0.0f);
     float len = track, y = 3;
     if (s.scrollable_y() && s.viewport.y > 0) {

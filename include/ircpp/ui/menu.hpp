@@ -191,9 +191,9 @@ struct NickInfo {
 
 /// Width of a menu bar title in the bar (4px 7px padding).
 [[nodiscard]] inline float menubar_item_width(const Ui& u, std::string_view title) {
-    return std::round(u.advance(mnemonic_strip(title), u.L.ui_size, false)) + (u.L.modern() ? 18.0f : 14.0f);
+    return std::round(u.advance(mnemonic_strip(title), u.L.ui_size, false)) + (u.L.modern() ? u.L.dense(18, 14) : 14.0f);
 }
-[[nodiscard]] inline float menubar_height(const Ui& u) { return std::round(u.L.ui_size * 1.25f) + (u.L.modern() ? 12.0f : 8.0f); }
+[[nodiscard]] inline float menubar_height(const Ui& u) { return std::round(u.L.ui_size * 1.25f) + (u.L.modern() ? u.L.dense(12, 8) : 8.0f); }
 
 /// The menu bar. `open`: which menu is showing (-1 none). Parts: id_of(id, i).
 [[nodiscard]] inline Node menubar(const Ui& u, std::string_view id, const std::vector<Menu>& menus, int open) {
@@ -228,12 +228,12 @@ struct MenuPaint {
 };
 
 [[nodiscard]] inline float menu_row_height(const Ui& u) {
-    return std::max(17.0f, std::round(u.L.ui_size * 1.25f)) + (u.L.modern() ? 10.0f : 8.0f);
+    return std::max(17.0f, std::round(u.L.ui_size * 1.25f)) + (u.L.modern() ? u.L.dense(10, 6) : 8.0f);
 }
 /// A separator row: GTK2's etched pair with 3px around it, else a hairline.
-[[nodiscard]] inline float menu_separator_height(const Ui& u) { return u.L.gtk2() ? 8.0f : u.L.modern() ? 9.0f : 1.0f; }
+[[nodiscard]] inline float menu_separator_height(const Ui& u) { return u.L.gtk2() ? 8.0f : u.L.modern() ? u.L.dense(9, 7) : 1.0f; }
 /// The space between a menu's edge and its rows (the border included).
-[[nodiscard]] inline float menu_inset(const Ui& u) { return u.L.gtk2() ? 3.0f : u.L.modern() ? 5.0f : 1.0f; }
+[[nodiscard]] inline float menu_inset(const Ui& u) { return u.L.gtk2() ? 3.0f : u.L.modern() ? u.L.dense(5, 4) : 1.0f; }
 /// The scroll arrows of a menu taller than the window.
 [[nodiscard]] inline float menu_scroller_height() { return 18.0f; }
 

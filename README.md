@@ -7,7 +7,7 @@ An IRC client in C++26, drawn on the GPU by [mayag](https://github.com/1ay1/maya
 A modern, simple IRC client: your networks and channels in a sidebar with
 unread badges, the chat with a timestamp column and right-aligned nicks, the
 people in the channel on the right, a roomy input box that suggests commands as
-you type `/`. One Settings window with the few things worth changing, 24 themes,
+you type `/`. One Settings window with the few things worth changing, 25 themes,
 light and dark. Underneath it is new code, organised in layers that only see the
 layers below them.
 
@@ -180,17 +180,18 @@ c.input(c.focused(), "/me waves", now);          // -> Send{"PRIVMSG #ircpp :\x0
 
 ## Themes
 
-The default look is ircpp's own, on the *modern* engine: rounded raised
-buttons, accent switches and check boxes, segmented tabs, floating menus with
-soft shadows, thin scrollbars, a tinted sidebar, the logo's indigo as the
-accent. Settings → Theme (or View → Theme) switches it at run time; `--theme ID`
+The default look is **Frost**, on the *modern* engine: cool blue-greys with an
+ice-blue accent, and compact (smaller avatars, tighter message groups, rows,
+menus and controls). The engine draws rounded raised buttons, accent switches
+and check boxes, segmented tabs, floating menus with soft shadows, thin
+scrollbars and a tinted sidebar. Settings → Theme (or View → Theme) switches it at run time; `--theme ID`
 picks one from the command line (`--themes` lists the IDs); it's saved with the
 other settings.
 
-There are 24 of them, all with a light and a dark mode except the two that
+There are 25 of them, all with a light and a dark mode except the two that
 are dark by nature (Synthwave '84, Phosphor):
 
-- ircpp (the default).
+- Frost (the default, compact) and Indigo (ircpp's first look, roomier).
 - GTK2 colour schemes on the Clearlooks engine: Clearlooks, Clearlooks Olive,
   Human, Ambiance, Bluecurve, Raleigh.
 - Adwaita, the flatter GTK3 look.

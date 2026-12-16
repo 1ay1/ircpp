@@ -101,6 +101,9 @@ struct Look {
     [[nodiscard]] Engine engine() const { return skin->engine; }
     [[nodiscard]] bool gtk2() const { return skin->engine == Engine::clearlooks; }
     [[nodiscard]] bool modern() const { return skin->engine == Engine::modern; }
+    /// Tighter spacing (the default theme): `roomy` normally, `tight` when compact.
+    [[nodiscard]] bool compact() const { return skin->compact; }
+    [[nodiscard]] float dense(float roomy, float tight) const { return skin->compact ? tight : roomy; }
     /// shade(bg, k): the engines' derived greys
     [[nodiscard]] Rgb shade(float k) const { return ircpp::ui::shade(ui.bg, k); }
     /// a classic scrollbar's width (0 with overlay scrollbars)

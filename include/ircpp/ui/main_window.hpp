@@ -205,7 +205,7 @@ namespace detail {
     }
     if (modern) {
         // the input floats in the chat's colour, a rounded field with room around it
-        col.push_back((v(node(input_row(u, "input", "nick", sv.input, width_px - 20))) | pad(8, 10, 10, 10) | fill_width()
+        col.push_back((v(node(input_row(u, "input", "nick", sv.input, width_px - 20))) | pad(L.dense(8, 6), L.dense(10, 8), L.dense(10, 7), L.dense(10, 8)) | fill_width()
                        | bg(L.pal.bg())).build());
     } else {
         col.push_back(input_row(u, "input", "nick", sv.input, width_px));
@@ -236,7 +236,7 @@ namespace detail {
         // a quiet heading over the list; no frames, no meters
         const std::string head = std::format("{} members", sv.users.size()) + (ops > 0 ? std::format(" \u00b7 {} ops", ops) : "");
         col.push_back((h(text_owned(head) | font(std::round(L.ui_size * 0.85f)) | bold | fg(L.pal.fg().fade(0.55f)))
-                       | pad(10, 10, 6, 10) | fill_width()).build());
+                       | pad(L.dense(10, 8), 10, L.dense(6, 4), 10) | fill_width()).build());
         col.push_back((node(user_list(u, "ulist", sv.users, sv.user_sel, &sv.user_scroll)) | grow(1, 1) | min_size(0, 0)).build());
         if (L.prefs.ulist_buttons || s.menu.ulist_buttons) col.push_back(userlist_buttons(u, "ulbtn", s.ulist_buttons));
         return (v_list(std::move(col)) | fill_both() | bg(L.list_bg())).build();

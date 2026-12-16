@@ -159,16 +159,18 @@ struct Skin {
     /// light / dark palettes)
     std::optional<Palette> pal_light{}, pal_dark{};
     bool from_scheme = false;   ///< an editor colour scheme (the menu groups them)
+    bool compact = false;       ///< tighter: rows, menus, the chat's groups, the input
 };
 
 /// A theme made from a light and a dark Scheme, drawn by `engine`.
 [[nodiscard]] inline Skin scheme_skin(std::string_view id, std::string_view name, const Scheme& light, const Scheme& dark,
-                                      Engine engine = Engine::modern, float radius = 6) {
+                                      Engine engine = Engine::modern, float radius = 6, bool compact = false) {
     const bool m = engine == Engine::modern;
     return Skin{.id = id, .name = name, .engine = engine, .light = chrome_of(light), .dark = chrome_of(dark),
-                .radius = radius, .control_h = m ? 30.0f : 26.0f, .scrollbar_w = m ? 12.0f : 13.0f, .check_size = m ? 16.0f : 14.0f,
+                .radius = radius, .control_h = m ? (compact ? 26.0f : 30.0f) : 26.0f, .scrollbar_w = m ? (compact ? 10.0f : 12.0f) : 13.0f,
+                .check_size = m ? (compact ? 15.0f : 16.0f) : 14.0f,
                 .colorize_scrollbar = engine == Engine::clearlooks,
-                .pal_light = palette_of(light), .pal_dark = palette_of(dark), .from_scheme = true};
+                .pal_light = palette_of(light), .pal_dark = palette_of(dark), .from_scheme = true, .compact = compact};
 }
 /// A GTK2-era colour scheme on the Clearlooks engine: the window colours
 /// and accent change, the chat keeps the classic palette.
@@ -197,8 +199,13 @@ struct Skin {
 /// Every theme ircpp knows, the default first.
 [[nodiscard]] inline std::span<const Skin> skins() {
     static const Skin all[] = {
-        // the default: ircpp's own colours (the logo's indigo) on the modern engine
-        scheme_skin("ircpp", "ircpp",
+        // the default: Frost, cool blue-greys and an ice-blue accent, compact
+        scheme_skin("ircpp", "Frost",
+            {0xfbfcfd, 0xf0f3f6, 0xe2e7ed, 0x7d8896, 0x1b232d, 0xdc3545, 0xe5702a, 0xb07d00, 0x1f9d6b, 0x0a96b0, 0x1f74e8, 0x7c5ce0, 0xc93d8a, 0x1f74e8},
+            {0x0f1318, 0x141920, 0x1e252e, 0x667180, 0xd5dde6, 0xff6b74, 0xff9f5a, 0xf2cc5c, 0x4fd49a, 0x52d3eb, 0x66b3ff, 0xb39dff, 0xff85c8, 0x4aa8ff},
+            Engine::modern, 5, true),
+        // ircpp's first look: the logo's indigo, roomier
+        scheme_skin("indigo", "Indigo",
             {0xffffff, 0xf4f5f8, 0xe9ebf1, 0x8a8f9c, 0x1f2330, 0xe5484d, 0xe8830c, 0xb8860b, 0x2f9e64, 0x0e9fb0, 0x3b7ef6, 0x8b5cf6, 0xd9468f, 0x5b5cf0},
             {0x1a1c22, 0x202329, 0x2c3039, 0x7c8291, 0xe3e5ea, 0xff6369, 0xffa94d, 0xf5d565, 0x4cc38a, 0x3dd6e0, 0x6aa6ff, 0xa78bfa, 0xf472b6, 0x7c7ff5}),
 

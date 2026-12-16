@@ -53,7 +53,7 @@ struct ListState {
     const float fs = u.L.ui_size;
     const bool compact = s.compact || u.L.prefs.compact;
     const bool modern = u.L.modern();
-    const float row_h = std::round(fs * 1.25f) + (compact ? 3 : modern ? 11 : 7);
+    const float row_h = std::round(fs * 1.25f) + (compact ? 3.0f : modern ? u.L.dense(11, 7) : 7.0f);
     // the column widths: fixed, else the widest cell (capped), expanders grow
     std::vector<float> w(cols.size(), 0.0f);
     for (std::size_t c = 0; c < cols.size(); ++c) {

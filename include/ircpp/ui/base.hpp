@@ -80,7 +80,7 @@ struct Ui {
     /// A row of the tree / user list: the text plus the 4px + 3px cell padding
     /// (2px + 1px with gui_compact).
     [[nodiscard]] float list_row() const {
-        return std::round(L.list_font() * 1.25f) + (L.prefs.compact ? 3.0f : 7.0f);
+        return std::round(L.list_font() * 1.25f) + (L.prefs.compact ? 3.0f : L.dense(7, 5));
     }
 };
 

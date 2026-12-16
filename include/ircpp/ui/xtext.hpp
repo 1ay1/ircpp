@@ -456,10 +456,12 @@ namespace detail {
     const Look& L = u.L;
     const float space = u.cell();
     const float lh = u.chat_line();
-    const float av = std::clamp(std::round(L.text_size * 2.6f), 28.0f, 44.0f);
-    const float lead = 14, col_gap = 12;
+    const float av = L.compact() ? std::clamp(std::round(L.text_size * 2.0f), 24.0f, 36.0f)
+                                  : std::clamp(std::round(L.text_size * 2.6f), 28.0f, 44.0f);
+    const float gap_top = L.dense(12, 7);   // above a group
+    const float lead = L.dense(14, 12), col_gap = L.dense(12, 10);
     const float text_x = lead + av + col_gap;
-    const float head_h = std::round(L.ui_size * 1.3f) + 4;
+    const float head_h = std::round(L.ui_size * 1.3f) + L.dense(4, 1);
     const float area_w = (area_width > 0 ? area_width : u.c.size.x * 0.6f) - L.scrollbar_w() - 4;
     const float right_w = std::max(area_w - text_x - 18.0f, 40.0f);
     s.text_x = text_x;
@@ -482,7 +484,7 @@ namespace detail {
         const int rows = l.day ? 1 : chat_rows(u, split_tab(l.text).right, right_w);
         switch (shapes[i].kind) {
             case LineShape::day:
-                heights[i] = lh + 26;
+                heights[i] = lh + L.dense(26, 18);
                 break;
             case LineShape::message: {
                 const bool cont = i > 0 && shapes[i - 1].kind == LineShape::message && !s.lines[i - 1].day
@@ -494,16 +496,16 @@ namespace detail {
                 const float react_h = l.reactions.empty() ? 0.0f : 30.0f;
                 if (cont) { s.body_dy[i] = 1 + reply_h; heights[i] = reply_h + lh * static_cast<float>(rows) + react_h + 2; }
                 else {
-                    s.body_dy[i] = 12 + head_h + reply_h;
-                    heights[i] = 12 + std::max(head_h + reply_h + lh * static_cast<float>(rows) + react_h, av) + 2;
+                    s.body_dy[i] = gap_top + head_h + reply_h;
+                    heights[i] = gap_top + std::max(head_h + reply_h + lh * static_cast<float>(rows) + react_h, av) + 2;
                 }
                 break;
             }
             default: {
                 // runs of events (a MOTD, joins and parts) sit close together
                 const bool run = i > 0 && shapes[i - 1].kind != LineShape::message && shapes[i - 1].kind != LineShape::day;
-                s.body_dy[i] = run ? 1.0f : 6.0f;
-                heights[i] = lh * static_cast<float>(rows) + (run ? 2.0f : 9.0f);
+                s.body_dy[i] = run ? 1.0f : L.dense(6, 3);
+                heights[i] = lh * static_cast<float>(rows) + (run ? 2.0f : L.dense(9, 5));
                 break;
             }
         }
@@ -567,7 +569,7 @@ namespace detail {
             while (!when.empty() && when.back() == ' ') when.pop_back();
             const auto time_cell = [&](Rgb ink) {
                 if (!L.prefs.stamp || when.empty()) return gap_box(av, lh);
-                return (h(text_owned(when) | font(std::round(L.ui_size * 0.74f)) | fg(ink)) | justify(Justify::end)
+                return (h(text_owned(when) | font(std::round(L.ui_size * L.dense(0.74f, 0.7f))) | fg(ink)) | justify(Justify::end)
                         | align(Align::center) | size(av, lh)).build();
             };
             Node mark = gap_box(lead, 1);
@@ -638,10 +640,10 @@ namespace detail {
             }
             Node col = (v_list(std::move(column)) | align(Align::start)).build();
             const float reply_h = is_msg && !l.reply_nick.empty() ? lh + 2 : 0.0f;
-            const float top = is_msg && starts_group[i] ? 12.0f : is_msg ? 1.0f : s.body_dy[i];
+            const float top = is_msg && starts_group[i] ? gap_top : is_msg ? 1.0f : s.body_dy[i];
             col.style().layout.margin.top = top;
             // the time beside the text, not beside the quote
-            const float gut_top = is_msg && starts_group[i] ? 12.0f : top + reply_h;
+            const float gut_top = is_msg && starts_group[i] ? gap_top : top + reply_h;
             Node gut = (h(node(std::move(mark)), node(std::move(gutter))) | align(Align::start) | width(lead + av) | margin(gut_top, 0, 0, 0)).build();
             row = (h(node(std::move(gut)), node(std::move(col)))
                    | gap(col_gap) | align(Align::start) | height(own_h) | fill_width()

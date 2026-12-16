@@ -434,10 +434,10 @@ inline constexpr float pref_combo_w = 220;
         if (!r.help.empty()) words.push_back(Node(text_owned(r.help) | font(small) | fg(k.fg.fade(0.55f)) | wrap_text));
         if (!card.empty()) card.push_back((h(box() | height(1) | grow() | bg(rule)) | pad(0, 0, 0, 14) | fill_width()).build());
         card.push_back((h(v_list(std::move(words), 2) | grow(1, 1) | min_size(0, 0), node(std::move(control)))
-                        | gap(16) | align(Align::center) | pad(9, 14) | min_size(0, 46) | fill_width()).build());
+                        | gap(16) | align(Align::center) | pad(L.dense(9, 7), L.dense(14, 12)) | min_size(0, L.dense(46, 40)) | fill_width()).build());
     }
     flush();
-    return (v_list(std::move(out), 8) | pad(22, 26, 26, 26) | fill_width()).build();
+    return (v_list(std::move(out), L.dense(8, 6)) | pad(L.dense(22, 16), L.dense(26, 20), L.dense(26, 20), L.dense(26, 20)) | fill_width()).build();
 }
 
 /// The Settings window: the pages down the side, the page beside them, the
@@ -460,7 +460,7 @@ inline constexpr float pref_combo_w = 220;
                            : hov ? k.fg.fade(0.06f) : k.bg.fade(0.0f);
             Node r = (h(h(text_owned(std::string{pref_icon(p)}) | glyph_size(L.ui_size) | fg(ink.fade(sel ? 1.0f : 0.7f))) | center | width(18),
                         label_c(u, p, ink))
-                      | gap(8) | align(Align::center) | pad(0, 10) | height(32) | fill_width() | radius(L.modern() ? 7.0f : L.skin->radius)
+                      | gap(8) | align(Align::center) | pad(0, 10) | height(L.dense(32, 28)) | fill_width() | radius(L.modern() ? 7.0f : L.skin->radius)
                       | bg(fill)).build();
             r.style().id = node_id("pref-cat", idx);
             r.style().cursor = CursorShape::arrow;

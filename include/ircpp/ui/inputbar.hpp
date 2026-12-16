@@ -34,7 +34,7 @@ struct ModeState {
         Node t = topic.empty() ? Node(text<"No topic"> | font(L.ui_size) | italic | fg(L.pal.fg().fade(0.45f)))
                                : Node(text_owned(strip_irc(topic)) | font(L.ui_size) | fg(L.pal.fg().fade(0.8f)) | ellipsis
                                       | grow(1, 1) | min_size(0, 0));
-        Node bar = (h(node(std::move(t))) | align(Align::center) | pad(0, 14) | height(std::round(L.ui_size * 1.25f) + 18)
+        Node bar = (h(node(std::move(t))) | align(Align::center) | pad(0, 14) | height(std::round(L.ui_size * 1.25f) + L.dense(18, 12))
                     | fill_width() | bg(L.pal.bg()) | inner_shadow(0, paint::hair(L, 0.08f), {0, -1})).build();
         bar.style().id = node_id(id);
         (void)id_modes; (void)show_modes; (void)ms; (void)editable;

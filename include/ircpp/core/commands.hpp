@@ -33,6 +33,7 @@ inline constexpr std::array commands{
     CommandInfo{"away", "[reason]", "Mark yourself away", "You"},
     CommandInfo{"back", "", "Mark yourself back", "You"},
     CommandInfo{"whois", "<nick>", "Show what the server knows about someone", "You"},
+    CommandInfo{"setname", "<real name>", "Change your real name without reconnecting", "You"},
     CommandInfo{"ignore", "[mask] [CHAN PRIV NOTI CTCP DCC INVI ALL UNIGNORE]", "Ignore someone, or list who is ignored", "People"},
     CommandInfo{"unignore", "<mask>", "Stop ignoring someone", "People"},
     CommandInfo{"notify", "[nick]", "Add or remove a friend, or list them", "People"},

@@ -339,6 +339,87 @@ void test_windows_data() {
     check(core::from_text(core::to_text(s)) == s, "ignores, friends, prefs and lists round-trip");
 }
 
+void test_ircv3() {
+    section("ircv3: echo, history, typing, replies, reactions, deletes, read markers");
+    Harness h;
+    h.line(":irc.test CAP * LS :server-time message-tags batch echo-message draft/chathistory draft/read-marker "
+           "draft/message-redaction setname sts=port=6697,duration=60");
+    check(h.sent_line("CAP REQ :server-time message-tags batch echo-message draft/chathistory draft/read-marker draft/message-redaction setname")
+              || std::ranges::any_of(h.sent, [](const std::string& l) { return l.starts_with("CAP REQ :") && l.contains("echo-message") && l.contains("draft/chathistory"); }),
+          "the modern caps are asked for");
+    h.line(":irc.test CAP * ACK :server-time message-tags batch echo-message draft/chathistory draft/read-marker draft/message-redaction setname");
+    h.line(":irc.test 001 me :Welcome");
+    check(std::ranges::any_of(h.sent, [](const std::string& l) { return l.starts_with("CHATHISTORY TARGETS timestamp="); }),
+          "connected: which private conversations have something new");
+    h.line(":me!~me@h JOIN #ircpp");
+    check(h.sent_line("CHATHISTORY LATEST #ircpp * 100"), "joining asks for the latest history");
+    const core::Session* ch = h.chan("#ircpp");
+    const core::SessionId cid = ch->id;
+    h.line(":irc.test BATCH +h1 draft/chathistory #ircpp");
+    h.line("@batch=h1;time=2026-10-13T09:00:00.000Z;msgid=m1 :alice!~a@h PRIVMSG #ircpp :yesterday's news");
+    h.line("@batch=h1;time=2026-10-13T09:01:00.000Z;msgid=m2 :bob!~b@h PRIVMSG #ircpp :me: did you see?");
+    check(h.chan("#ircpp")->history_buf.size() == 2 && h.c.mention_log.empty(), "a history batch is held, and doesn't notify");
+    h.line(":irc.test BATCH -h1");
+    ch = h.chan("#ircpp");
+    check(ch->history_buf.empty() && ch->lines.size() >= 3 && ch->lines[0].msgid == "m1" && ch->lines[0].history,
+          "at its end the history goes in before the join, in time order");
+    check(ch->edit_rev > 0, "and the view is told the lines changed");
+    // echo-message: what you send comes back once, with its id
+    const auto before = ch->lines.size();
+    h.type(cid, "hello all");
+    check(h.chan("#ircpp")->lines.size() == before, "with echo-message nothing is shown until the server echoes it");
+    h.line("@msgid=m3 :me!~me@h PRIVMSG #ircpp :hello all");
+    check(h.chan("#ircpp")->lines.back().msgid == "m3" && h.chan("#ircpp")->lines.back().nick == "me", "the echo shows it, with its id");
+    // replies
+    h.c.reply_to_next = "m1";
+    h.type(cid, "about that");
+    check(h.sent_line("@+draft/reply=m1 PRIVMSG #ircpp :about that"), "a reply carries +draft/reply");
+    h.line("@msgid=m4;+draft/reply=m1 :me!~me@h PRIVMSG #ircpp :about that");
+    check(h.chan("#ircpp")->lines.back().reply_to == "m1", "and the line knows what it answers");
+    // typing
+    h.line("@+typing=active :alice!~a@h TAGMSG #ircpp");
+    check(h.chan("#ircpp")->typing.size() == 1 && h.chan("#ircpp")->typing[0].first == "alice", "someone typing is shown");
+    h.line("@msgid=m5 :alice!~a@h PRIVMSG #ircpp :done typing");
+    check(h.chan("#ircpp")->typing.empty(), "their message ends it");
+    h.take(h.c.typing(cid, "active"));
+    check(h.sent_line("@+typing=active TAGMSG #ircpp"), "and we tell others when we type");
+    // reactions
+    const std::size_t abs_m1 = h.chan("#ircpp")->first_line;   // m1 is the first line
+    h.take(h.c.react(cid, abs_m1, "\U0001F44D"));
+    check(h.sent_line("@+draft/react=\U0001F44D;+draft/reply=m1 TAGMSG #ircpp"), "a reaction is a TAGMSG pointing at the message");
+    h.line("@+draft/react=\U0001F44D;+draft/reply=m1 :me!~me@h TAGMSG #ircpp");
+    h.line("@+draft/react=\U0001F44D;+draft/reply=m1 :bob!~b@h TAGMSG #ircpp");
+    const core::Line& m1 = h.chan("#ircpp")->lines[0];
+    check(m1.reactions.size() == 1 && m1.reactions[0].nicks.size() == 2, "reactions gather on the message");
+    // deletes
+    h.line(":alice!~a@h REDACT #ircpp m1");
+    check(h.chan("#ircpp")->lines[0].redacted && h.chan("#ircpp")->lines[0].reactions.empty(), "REDACT deletes it");
+    // read markers
+    h.line(":irc.test MARKREAD #ircpp timestamp=2030-01-01T00:00:00.000Z");
+    check(h.chan("#ircpp")->read_at.has_value(), "MARKREAD from another client is kept");
+    // standard replies
+    h.line(":irc.test FAIL JOIN CHANNEL_FULL #full :That channel is full");
+    check(h.last(h.chan("#ircpp")).contains("JOIN: That channel is full"), "FAIL is shown, plainly");
+    // older history
+    h.take(h.c.load_older(cid));
+    check(std::ranges::any_of(h.sent, [](const std::string& l) { return l.starts_with("CHATHISTORY BEFORE #ircpp msgid="); }),
+          "scrolling to the top asks for older messages");
+}
+
+void test_sts() {
+    section("sts");
+    core::Client c;
+    const auto id = c.add_network({.name = "Plain", .host = "irc.test", .port = 6667, .tls = false, .nick = "me"});
+    (void)c.connect(id, core::Clock::now());
+    (void)c.on_open(id, core::Clock::now());
+    const auto fx = c.on_line(id, ":irc.test CAP * LS :sts=port=6697,duration=300 server-time", core::Clock::now());
+    const bool reconnects = std::ranges::any_of(fx, [](const core::Effect& e) {
+        const auto* x = std::get_if<core::fx::Connect>(&e);
+        return x != nullptr && x->tls && x->port == 6697;
+    });
+    check(reconnects && c.server(id)->cfg.tls, "STS on a plain connection: back on TLS, on its port");
+}
+
 }  // namespace
 
 int main() {
@@ -349,6 +430,8 @@ int main() {
     test_messages_and_input();
     test_settings();
     test_windows_data();
+    test_ircv3();
+    test_sts();
     std::printf("%d checks, %d failed\n%s\n", g_checks, g_failures, g_failures == 0 ? "PASS" : "FAIL");
     return g_failures == 0 ? 0 : 1;
 }

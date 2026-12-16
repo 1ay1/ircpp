@@ -38,12 +38,41 @@ Settings and networks are saved in
   flood-control queue (8 lines at once, then one a second), lag probes and ping timeouts
 - registration with IRCv3 capabilities: `multi-prefix`, `away-notify`,
   `account-notify`, `extended-join`, `server-time`, `chghost`, `message-tags`,
-  `userhost-in-names`, `invite-notify`, `cap-notify`; SASL PLAIN; a taken nick
-  falls back to the second choice, then adds `_`
+  `userhost-in-names`, `invite-notify`, `cap-notify`, `batch`, `echo-message`,
+  `account-tag`, `setname`, `chathistory` (and `draft/`), `draft/read-marker`,
+  `draft/message-redaction`, `draft/channel-rename`, `extended-monitor`; SASL
+  PLAIN; STS (a plain connection to a server that asks for TLS reconnects
+  securely); a taken nick falls back to the second choice, then adds `_`
+- modern IRC, with the UX for it (the reply quotes, reactions and badges are
+  drawn by the modern chat layout):
+  - **history**: joining fetches what was said while you were away
+    (`CHATHISTORY AFTER` the last line you have, else the latest 100), merged
+    in time order without duplicates and without notifying you twice;
+    scrolling to the top loads older messages ("Loading earlier messages…");
+    on connecting, private conversations with something new open themselves
+    (`CHATHISTORY TARGETS`)
+  - **replies**: right-click a message → Reply; the bar over the input says
+    what you answer (Esc or × cancels); the message goes out with
+    `+draft/reply`, and replies show a quote of the message they answer (a
+    click on it scrolls there)
+  - **reactions**: right-click → React (👍 ❤️ 😂 🎉 😮 👀 ✅); chips with counts
+    under the message, yours highlighted; a click on a chip adds or takes back
+    yours (`TAGMSG` with `+draft/react` / `+draft/unreact`)
+  - **typing**: "alice is typing…" under the input; yours is sent while you
+    type (`+typing`, at most every 3 s; a setting turns it off)
+  - **deletes**: right-click your message → Delete Message (`REDACT`);
+    deleted messages show as such, wherever the delete came from
+  - **read markers**: reading a channel tells your other clients
+    (`MARKREAD`), and reading it elsewhere clears it here
+  - **echo-message**: what you send is shown as the server delivered it, with
+    its id, once
+  - bots get a "bot" badge, standard replies (`FAIL`/`WARN`/`NOTE`) read as
+    plain sentences, `/setname` changes your real name without reconnecting,
+    a renamed channel's tab follows it
 - channels, queries, the server tab; joins, parts, quits, kicks, nick changes,
   topics, modes (prefixes kept ranked), away status, WHO, WHOIS, CTCP ACTION,
   VERSION, PING, TIME, CLIENTINFO; highlights on your nick as a word
-- 34 `/commands` (`/help` lists them; anything else goes to the server as typed),
+- 35 `/commands` (`/help` lists them; anything else goes to the server as typed),
   a `/` popup that lists them with their usage while you type
 - unread counts and activity colours in the tree, the marker line where you left
   off, day separators, line selection and copy

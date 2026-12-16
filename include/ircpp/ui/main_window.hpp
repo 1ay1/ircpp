@@ -199,7 +199,10 @@ namespace detail {
         col.push_back(topic_bar(u, "topic", "modes", {}, true, sv.mode_state));
     col.push_back((node(xtext(u, "chat", sv.chat, width_px - 2)) | grow(1, 1) | min_size(0, 0)).build());
     if (sv.search_open) col.push_back(search_bar(u, "search", sv.search));
-    if (sv.reply_open) col.push_back(reply_bar(u, "reply", sv.reply_nick, sv.reply_quote));
+    if (sv.reply_open) {
+        Node bar = reply_bar(u, "reply", sv.reply_nick, sv.reply_quote);
+        col.push_back(modern ? (v(node(std::move(bar))) | pad(6, 10, 0, 10) | fill_width() | bg(L.pal.bg())).build() : std::move(bar));
+    }
     if (modern) {
         // the input floats in the chat's colour, a rounded field with room around it
         col.push_back((v(node(input_row(u, "input", "nick", sv.input, width_px - 20))) | pad(8, 10, 10, 10) | fill_width()

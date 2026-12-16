@@ -56,7 +56,10 @@ struct PopupRow   { int level; int i; };
 struct Dismiss    {};
 struct NickMenu   { int user; Vec2 at; };
 struct TabMenu    { int row; Vec2 at; };
-struct ChatMenu   { Vec2 at; };
+struct ChatMenu   { Vec2 at; int line = -1; };          ///< line: the view line under the pointer
+struct React      { int line; std::string emoji; };     ///< a reaction chip under view line `line`
+struct ShowLine   { int line; };                        ///< bring view line `line` into sight (a reply's quote)
+struct CloseReply {};                                   ///< the reply bar's ×
 struct KeyDown    { Key key; Mods mods; };
 struct Typed      { std::string text; };
 struct Pasted     { std::string text; };
@@ -122,7 +125,7 @@ using Msg = std::variant<msg::Net, msg::Second, msg::FocusRow, msg::FoldRow, msg
                          msg::Unhover, msg::BarPress, msg::BarDrag, msg::InputPress, msg::InputDrag, msg::Blink,
                          msg::LinkHover, msg::OpenLink, msg::LinkMenu, msg::InputMenu, msg::WindowFocus, msg::ScrollTree,
                          msg::FieldPress, msg::FieldDrag, msg::OpenTool, msg::CloseTool, msg::ToolHit, msg::ScrollList,
-                         msg::CmdPick, msg::BncProbe, msg::BncTick>;
+                         msg::CmdPick, msg::BncProbe, msg::BncTick, msg::React, msg::ShowLine, msg::CloseReply>;
 
 // ── the model ───────────────────────────────────────────────────────────
 
@@ -158,6 +161,10 @@ struct Model {
     std::string     popup_nick;          ///< whose nick menu is open
     core::SessionId popup_session{};     ///< whose tab menu is open
     std::string     popup_url;           ///< whose link menu is open
+    int             popup_line = -1;     ///< the chat line the chat menu is about (a view line)
+    std::string     reply_msgid;         ///< the message the reply bar answers
+    core::SessionId typing_in{};         ///< where we last said we were typing
+    core::Time      typing_sent{};       ///< ... and when
     enum class PopupFor : std::uint8_t { none, nick, tab, chat, link, input };
     PopupFor        popup_for = PopupFor::none;   ///< what the open right-click menu is about
 

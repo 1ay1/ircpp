@@ -169,6 +169,34 @@ enum class TabKind { channel, server, dialog, utility };
     return m;
 }
 
+/// The reactions offered in a message's menu.
+inline constexpr std::string_view quick_reactions[] = {"\U0001F44D", "\u2764\uFE0F", "\U0001F602", "\U0001F389", "\U0001F62E", "\U0001F440", "\u2705"};
+
+/// Right-click on a message: what you can do with it (Reply and React where
+/// the server carries tags, Delete for your own where it can delete), then
+/// the text actions.
+[[nodiscard]] inline std::vector<MenuEntry> message_menu(const MenuState& s, bool has_selection, bool on_message, bool can_reply,
+                                                         bool can_delete) {
+    using E = MenuEntry;
+    const auto a = [&](std::string_view k) { return detail::acc(s, k); };
+    std::vector<E> m;
+    if (on_message && can_reply) {
+        m.push_back(E{E::item, "_Reply"});
+        E r{E::submenu, "Re_act", {}, false, true, {}};
+        for (std::string_view e : quick_reactions) r.sub.push_back(E{E::item, std::string{e}});
+        m.push_back(std::move(r));
+    }
+    if (on_message) m.push_back(E{E::item, "Copy _Message"});
+    if (on_message && can_delete) m.push_back(E{E::item, "_Delete Message"});
+    if (!m.empty()) m.push_back(E::sep());
+    m.push_back(E{E::item, "_Copy", a("Ctrl+Shift+C"), false, has_selection});
+    m.push_back(E{E::item, "Select _All"});
+    m.push_back(E::sep());
+    m.push_back(E{E::item, "_Find\u2026", a("Ctrl+F")});
+    m.push_back(E{E::item, "C_lear Text"});
+    return m;
+}
+
 /// The tray icon's menu.
 [[nodiscard]] inline std::vector<MenuEntry> tray_menu(bool hidden, bool all_away = false, bool all_back = true,
                                                       bool chans = false, bool priv = true, bool hilight = true) {

@@ -24,8 +24,8 @@ inline core::ServerId play_demo(core::Client& c, core::Time now) {
         for (const core::Effect& e : c.on_line(id, line, t))
             if (const auto* f = std::get_if<core::fx::Focus>(&e)) c.focus(f->session);
     };
-    feed(":zinc.libera.chat CAP * LS :multi-prefix away-notify server-time");
-    feed(":zinc.libera.chat CAP * ACK :multi-prefix away-notify server-time", 0s);
+    feed(":zinc.libera.chat CAP * LS :multi-prefix away-notify server-time message-tags");
+    feed(":zinc.libera.chat CAP * ACK :multi-prefix away-notify server-time message-tags", 0s);
     feed(":zinc.libera.chat 001 ircpp :Welcome to the Libera.Chat Internet Relay Chat Network ircpp", 1s);
     feed(":zinc.libera.chat 005 ircpp CHANTYPES=# PREFIX=(ov)@+ NETWORK=Libera.Chat CASEMAPPING=rfc1459 :are supported", 0s);
     feed(":zinc.libera.chat 375 ircpp :- zinc.libera.chat Message of the Day -", 0s);
@@ -38,13 +38,17 @@ inline core::ServerId play_demo(core::Client& c, core::Time now) {
     feed(":zinc.libera.chat 333 ircpp #ircpp ayush!~ayush@user/ayush 1791000000", 0s);
     feed(":zinc.libera.chat 353 ircpp = #ircpp :ircpp @ayush @ChanServ +alice +bob carol dave erin frank grace heidi ivan judy mallory", 0s);
     feed(":zinc.libera.chat 366 ircpp #ircpp :End of /NAMES list.", 0s);
-    feed(":alice!~alice@user/alice PRIVMSG #ircpp :morning all");
+    feed("@msgid=d1 :alice!~alice@user/alice PRIVMSG #ircpp :morning all");
     feed(":bob!~bob@user/bob PRIVMSG #ircpp :o/ alice");
     feed(":carol!~carol@198.51.100.7 JOIN #ircpp");
-    feed(":ayush!~ayush@user/ayush PRIVMSG #ircpp :the network layer is in: TCP, TLS, flood control, CAP and SASL");
+    feed("@msgid=d2 :ayush!~ayush@user/ayush PRIVMSG #ircpp :the network layer is in: TCP, TLS, flood control, CAP and SASL");
+    feed("@+draft/react=\U0001F389;+draft/reply=d2 :alice!~alice@user/alice TAGMSG #ircpp", 1s);
+    feed("@+draft/react=\U0001F389;+draft/reply=d2 :bob!~bob@user/bob TAGMSG #ircpp", 1s);
+    feed("@+draft/react=\U0001F44D;+draft/reply=d2 :ircpp!~ircpp@user/ircpp TAGMSG #ircpp", 1s);
     feed(":alice!~alice@user/alice PRIVMSG #ircpp :\x01" "ACTION tries it on Libera\x01");
-    feed(":dave!~dave@user/dave PRIVMSG #ircpp :does it do \x02" "bold\x02" ", \x1d" "italics\x1d" " and \x03" "04c\x03" "07o\x03" "08l\x03" "09o\x03" "12r\x03" "13s\x0f" "?");
-    feed(":ayush!~ayush@user/ayush PRIVMSG #ircpp :ircpp: say hi to dave");
+    feed("@msgid=d3 :dave!~dave@user/dave PRIVMSG #ircpp :does it do \x02" "bold\x02" ", \x1d" "italics\x1d" " and \x03" "04c\x03" "07o\x03" "08l\x03" "09o\x03" "12r\x03" "13s\x0f" "?");
+    feed("@msgid=d4;+draft/reply=d3 :ayush!~ayush@user/ayush PRIVMSG #ircpp :it does, and replies and reactions too");
+    feed("@bot :ChanServ!ChanServ@services.libera.chat PRIVMSG #ircpp :Reminder: be nice, and paste long code on a pastebin");
     feed(":erin!~erin@user/erin PART #ircpp :see you");
     feed(":frank!~frank@user/frank NICK frankie");
     feed(":ChanServ!ChanServ@services.libera.chat MODE #ircpp +v carol");
@@ -64,6 +68,8 @@ inline core::ServerId play_demo(core::Client& c, core::Time now) {
     // you come back to #ircpp: what arrived meanwhile is under the marker line
     for (const core::Session& s : c.sessions())
         if (s.name == "#ircpp") c.focus(s.id);
+    // and someone is typing right now
+    (void)c.on_line(id, "@+typing=active :alice!~alice@user/alice TAGMSG #ircpp", now);
     return id;
 }
 

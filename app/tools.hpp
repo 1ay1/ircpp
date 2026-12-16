@@ -297,6 +297,8 @@ inline void apply_prefs(Model& m) {
     m.win.menu.classic_chat = p.chat_style == 0;
     p.show_marker = pref_on(m, "Chat", "Mark where I stopped reading", true);
     m.cmd_hints = pref_on(m, "Chat", "Suggest commands as I type /", true);
+    m.client.send_typing = pref_on(m, "Chat", "Let others see when I'm typing", true);
+    m.client.fetch_history = pref_on(m, "Chat", "Fetch what I missed", true);
     m.client.muted.clear();
     if (!pref_on(m, "Chat", "Show joins and parts", true))
         m.client.muted.insert(m.client.muted.end(), {core::Ev::join, core::Ev::part, core::Ev::part_reason, core::Ev::quit});

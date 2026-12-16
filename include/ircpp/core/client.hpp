@@ -53,6 +53,28 @@ public:
     /// Everything in a session counts as read: the marker line moves to its end.
     void mark_read(SessionId);
 
+    // ── IRCv3: the modern parts ────────────────────────────────────────
+    /// Tell the others in a channel or query that you are typing
+    /// ("active", "paused" or "done"; nothing without message-tags).
+    [[nodiscard]] Effects typing(SessionId, std::string_view state);
+    /// React to line `abs` (an absolute line number) with an emoji; again
+    /// with the same emoji takes it back.
+    [[nodiscard]] Effects react(SessionId, std::size_t abs, std::string_view emoji);
+    /// Delete one of your messages (draft/message-redaction).
+    [[nodiscard]] Effects redact(SessionId, std::size_t abs);
+    /// Ask for older history (CHATHISTORY BEFORE), when the server keeps it.
+    [[nodiscard]] Effects load_older(SessionId);
+    /// The next message sent answers this msgid (+draft/reply). Cleared by the send.
+    std::string reply_to_next;
+    /// What a server lets us do with this session.
+    [[nodiscard]] bool can_reply(SessionId) const;       ///< message-tags
+    [[nodiscard]] bool can_redact(SessionId) const;      ///< draft/message-redaction
+    [[nodiscard]] bool has_history(SessionId) const;     ///< chathistory
+    /// The line with this msgid in a session (nullptr: none kept).
+    [[nodiscard]] const Line* by_msgid(SessionId, std::string_view msgid) const;
+    bool send_typing = true;     ///< let others see you typing
+    bool fetch_history = true;   ///< fetch missed messages on join (chathistory)
+
     // ── the windows' requests ──────────────────────────────────────────
     /// LIST, for the Channel List window (the reply isn't printed).
     [[nodiscard]] Effects request_listing(ServerId);
@@ -138,8 +160,20 @@ private:
     void on_chghost(In&);
     void on_invite(In&);
     void on_error(In&);
+    void on_batch(In&);
+    void on_tagmsg(In&);
+    void on_redact(In&);
+    void on_markread(In&);
+    void on_setname(In&);
+    void on_rename(In&);
+    void on_standard_reply(In&);
+    void on_chathistory(In&);
     void on_numeric(In&, int n);
     void registered(In&);
+    /// Line `l`'s session and the line, by target and msgid.
+    Line* find_line(Server&, std::string_view target, std::string_view msgid, Session** where = nullptr);
+    void merge_history(Session&);
+    Effects request_history(Server&, Session&, std::string_view how);
     void grab(std::string_view text);
     void log_mention(const Server&, std::string_view where, std::string_view who, std::string_view text, Time at);
     void friend_state(Server&, std::string_view nick, bool online, Time at);
@@ -151,6 +185,9 @@ private:
     SessionId focused_{};
     std::uint32_t next_server_ = 1, next_session_ = 1;
     std::uint64_t rev_ = 0;
+    const irc::Message* current_ = nullptr;   ///< the message being handled (its tags go on the lines it prints)
+    bool history_ = false;                    ///< ... and it is part of a CHATHISTORY batch
+    Effects outbox_;                          ///< what focus() wants sent (MARKREAD), out with the next tick
 };
 
 // ── helpers the UI shares ───────────────────────────────────────────────
@@ -160,5 +197,8 @@ private:
 [[nodiscard]] std::vector<std::string> split_message(std::string_view text, std::size_t max_bytes);
 /// "2026-10-14T10:02:11.123Z" (IRCv3 server-time)
 [[nodiscard]] std::optional<Time> parse_server_time(std::string_view s);
+[[nodiscard]] std::string format_server_time(Time t);
+/// A message-tag value, escaped (\: for ;, \s for space ...).
+[[nodiscard]] std::string escape_tag(std::string_view v);
 
 }  // namespace ircpp::core

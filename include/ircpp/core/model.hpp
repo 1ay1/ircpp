@@ -30,11 +30,25 @@ enum class Activity : std::uint8_t { none, data, message, highlight };
 
 enum class Kind : std::uint8_t { server, channel, query };
 
+/// One emoji on a message, and who put it there.
+struct Reaction {
+    std::string emoji;
+    std::vector<std::string> nicks;
+};
+
 struct Line {
     Time        at{};
     Ev          ev = Ev::generic;
     std::string text;            ///< "left\tright", mIRC-coded
     bool        highlight = false;
+    // IRCv3: what the message carried
+    std::string msgid;           ///< its id (message-tags): what replies and reactions point at
+    std::string nick;            ///< who sent it
+    std::string reply_to;        ///< the msgid it answers (+draft/reply)
+    std::vector<Reaction> reactions;   ///< +draft/react on it
+    bool        redacted = false;   ///< deleted by its author (or an op)
+    bool        bot = false;        ///< sent by a bot (the bot tag)
+    bool        history = false;    ///< fetched with CHATHISTORY, not live
 };
 
 struct Member {
@@ -113,6 +127,14 @@ struct Session {
 
     std::uint64_t rev = 0;           ///< bumped on every change
     std::uint64_t members_rev = 0;   ///< bumped when the member list changes
+    std::uint64_t edit_rev = 0;      ///< bumped when lines already there change (history, reactions, deletes)
+
+    // IRCv3
+    std::vector<std::pair<std::string, Time>> typing;   ///< who is typing here, until when
+    std::vector<Line> history_buf;   ///< a CHATHISTORY batch coming in
+    bool history_loading = false;    ///< asked for history, waiting
+    bool history_done = false;       ///< the server has nothing older
+    std::optional<Time> read_at;     ///< read up to here on another client (read-marker)
 
     [[nodiscard]] std::size_t line_count() const noexcept { return first_line + lines.size(); }
     [[nodiscard]] bool is_channel() const noexcept { return kind == Kind::channel; }
@@ -162,6 +184,8 @@ struct Server {
     bool          listing_quiet = false;  ///< asked for by the Channel List: not printed
     std::uint64_t listing_rev = 0;
     std::optional<Time> ison_sent;    ///< friends polled by ISON (no MONITOR)
+    std::vector<std::pair<std::string, std::string>> batches;   ///< open BATCHes: ref -> "type target"
+    std::optional<Time> left_at;      ///< when the last connection ended (what to fetch on the next)
 
     [[nodiscard]] bool has_cap(std::string_view c) const {
         return std::ranges::find(caps, c) != caps.end();

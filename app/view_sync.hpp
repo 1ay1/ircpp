@@ -23,6 +23,7 @@ struct ViewSync {
     std::size_t     upto = 0;            ///< its lines before this (absolute) are in the view
     std::size_t     first = 0;           ///< the absolute number of the view's first line
     std::uint64_t   members_rev = ~0ull;
+    std::uint64_t   edit_rev = ~0ull;           ///< the session's lines changed in place (history, reactions, deletes)
     int             last_day = -1;       ///< for day separators
 };
 
@@ -79,12 +80,53 @@ namespace detail {
     return static_cast<ui::Activity>(static_cast<int>(a));
 }
 
-inline void append(ui::ChatState& chat, ViewSync& vs, const core::Line& l) {
+/// One client line as a view line, with what IRCv3 gave it.
+inline void append(ui::ChatState& chat, ViewSync& vs, const core::Session& s, std::size_t abs, std::string_view me,
+                   const irc::CaseMap& cm) {
+    const core::Line& l = s.lines[abs - s.first_line];
     if (const int d = day_of(l.at); d != vs.last_day) {
         if (vs.last_day >= 0) chat.lines.push_back({"", day_label(l.at), true});
         vs.last_day = d;
     }
-    chat.lines.push_back({stamp(l.at), l.text});
+    ui::ChatLine v{stamp(l.at), l.text};
+    v.line = abs;
+    v.msgid = l.msgid;
+    v.bot = l.bot;
+    v.mine = !l.nick.empty() && cm.equal(l.nick, me);
+    if (!l.reply_to.empty()) {
+        v.reply_msgid = l.reply_to;
+        for (auto it = s.lines.rbegin(); it != s.lines.rend(); ++it)
+            if (it->msgid == l.reply_to) {
+                v.reply_nick = it->nick;
+                std::string t = irc::strip_irc(irc::split_tab(it->text).right);
+                if (t.size() > 140) t = t.substr(0, 140) + "\u2026";
+                v.reply_text = std::move(t);
+                break;
+            }
+        if (v.reply_nick.empty()) v.reply_nick = "\u2026";
+    }
+    for (const core::Reaction& r : l.reactions) {
+        ui::ChatReaction cr{r.emoji, static_cast<int>(r.nicks.size()), false, {}};
+        for (const std::string& n : r.nicks) {
+            cr.mine = cr.mine || cm.equal(n, me);
+            cr.who += (cr.who.empty() ? "" : ", ") + n;
+        }
+        v.reactions.push_back(std::move(cr));
+    }
+    chat.lines.push_back(std::move(v));
+}
+
+/// "alice is typing…", "alice and bob are typing…", "several people are typing…"
+[[nodiscard]] inline std::string typing_text(const core::Session& s, std::string_view me, const irc::CaseMap& cm) {
+    const auto now = core::Clock::now();
+    std::vector<std::string_view> who;
+    for (const auto& [n, until] : s.typing)
+        if (until > now && !cm.equal(n, me)) who.push_back(n);
+    if (who.empty()) return {};
+    if (who.size() == 1) return std::format("{} is typing\u2026", who[0]);
+    if (who.size() == 2) return std::format("{} and {} are typing\u2026", who[0], who[1]);
+    if (who.size() == 3) return std::format("{}, {} and {} are typing\u2026", who[0], who[1], who[2]);
+    return "several people are typing\u2026";
 }
 
 }  // namespace detail
@@ -151,24 +193,31 @@ inline void sync(const core::Client& c, ui::MainWindowState& w, Rows& rows, View
         for (const core::Member& m : s->members)
             if (srv->isupport.casemap.equal(m.nick, srv->nick)) v.input.prefix = ui::prefix_of(m.top());
 
-    // chat lines: rebuild on a switch or a clear, else append what's new
+    // chat lines: rebuild on a switch, a clear or lines changed in place, else append what's new
     ui::ChatState& chat = v.chat;
-    const bool rebuild = vs.shown != s->id || s->first_line > vs.upto || s->line_count() < vs.upto;
+    const std::string me = srv ? srv->nick : std::string{};
+    const irc::CaseMap cm = srv ? srv->isupport.casemap : irc::CaseMap{};
+    const bool switched = vs.shown != s->id;
+    const bool rebuild = switched || s->first_line > vs.upto || s->line_count() < vs.upto || s->edit_rev != vs.edit_rev;
     if (rebuild) {
+        // the same session changing in place keeps where you are reading
+        const bool keep = !switched && chat.scroll.scrollable_y() && !chat.scroll.at_bottom();
+        const float was = chat.scroll.offset.y;
         chat.lines.clear();
         ui::chat_select::clear(chat);
-        chat.new_lines = 0;
-        chat.scroll.offset.y = 1.0e9f;   // stuck to the bottom
+        if (switched) chat.new_lines = 0;
+        chat.scroll.offset.y = keep ? was : 1.0e9f;   // else stuck to the bottom
         vs.shown = s->id;
         vs.last_day = -1;
-        vs.members_rev = ~0ull;
+        if (switched) vs.members_rev = ~0ull;
+        vs.edit_rev = s->edit_rev;
         const std::size_t from = s->lines.size() > max_view_lines ? s->lines.size() - max_view_lines : 0;
         vs.first = s->first_line + from;
-        for (std::size_t i = from; i < s->lines.size(); ++i) detail::append(chat, vs, s->lines[i]);
+        for (std::size_t i = from; i < s->lines.size(); ++i) detail::append(chat, vs, *s, s->first_line + i, me, cm);
     } else {
         const bool at_bottom = !chat.scroll.scrollable_y() || chat.scroll.at_bottom();
         for (std::size_t n = vs.upto; n < s->line_count(); ++n) {
-            detail::append(chat, vs, s->lines[n - s->first_line]);
+            detail::append(chat, vs, *s, n, me, cm);
             if (!at_bottom) ++chat.new_lines;
         }
         if (at_bottom) chat.scroll.offset.y = 1.0e9f;
@@ -179,6 +228,8 @@ inline void sync(const core::Client& c, ui::MainWindowState& w, Rows& rows, View
         }
     }
     vs.upto = s->line_count();
+    chat.loading_older = s->history_loading;
+    v.input.typing = detail::typing_text(*s, me, cm);
     // the marker line: under the last line read before you came back
     chat.marker_after = -1;
     if (s->marker && *s->marker < s->line_count() && *s->marker > vs.first) {

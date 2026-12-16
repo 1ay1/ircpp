@@ -337,6 +337,21 @@ private:
 
     /// After every update: mirror the client into the view, retitle.
     static Cmd settle(Model& m, Cmd c) {
+        // typing: "active" while there's a message in the box (every 3 s at most), "done" when it's gone
+        {
+            const core::SessionId here = m.client.focused();
+            const std::string& t = m.win.sess.input.text;
+            const bool typing = !t.empty() && !t.starts_with('/');
+            const core::Time at = now();
+            if (typing && (m.typing_in != here || at - m.typing_sent > std::chrono::seconds{3})) {
+                c = Cmd::batch(std::move(c), apply(m, m.client.typing(here, "active")));
+                m.typing_in = here;
+                m.typing_sent = at;
+            } else if (!typing && m.typing_in != core::SessionId{}) {
+                c = Cmd::batch(std::move(c), apply(m, m.client.typing(m.typing_in, "done")));
+                m.typing_in = {};
+            }
+        }
         sync(m.client, m.win, m.rows, m.synced);
         if (m.win.current != m.shown_current) {
             reveal_current(m);
@@ -648,7 +663,13 @@ private:
         return nullptr;
     }
     static Cmd handle(Model& m, msg::ChatMenu c) {
-        nav::open_popup(m.win, text_menu(m.win.menu, m.win.sess.chat.has_selection()), c.at);
+        const ChatState& ch = m.win.sess.chat;
+        const bool on = c.line >= 0 && c.line < static_cast<int>(ch.lines.size()) && !ch.lines[static_cast<std::size_t>(c.line)].day;
+        const ChatLine* l = on ? &ch.lines[static_cast<std::size_t>(c.line)] : nullptr;
+        const core::SessionId here = m.client.focused();
+        m.popup_line = on ? c.line : -1;
+        nav::open_popup(m.win, message_menu(m.win.menu, ch.has_selection(), on, l != nullptr && !l->msgid.empty() && m.client.can_reply(here),
+                                            l != nullptr && l->mine && !l->msgid.empty() && m.client.can_redact(here)), c.at);
         m.popup_for = Model::PopupFor::chat;
         return {};
     }
@@ -864,6 +885,21 @@ private:
             if (l == "Copy Selected Link") return Cmd{WriteClipboard{m.popup_url}};
             return {};
         }
+        // a message's menu
+        if (m.popup_for == Model::PopupFor::chat) {
+            const ChatState& ch = m.win.sess.chat;
+            const int i = m.popup_line;
+            const bool ok = i >= 0 && i < static_cast<int>(ch.lines.size());
+            if (l == "Reply" && ok) { start_reply(m, i); return {}; }
+            if (ok && std::ranges::contains(quick_reactions, std::string_view{l}))
+                return apply(m, m.client.react(here, ch.lines[static_cast<std::size_t>(i)].line, l));
+            if (l == "Copy Message" && ok) {
+                const Split sp = split_tab(ch.lines[static_cast<std::size_t>(i)].text);
+                return Cmd{WriteClipboard{irc::strip_irc(sp.right)}};
+            }
+            if (l == "Delete Message" && ok) return apply(m, m.client.redact(here, ch.lines[static_cast<std::size_t>(i)].line));
+            if (l == "Find\u2026") { tools::ask(m, Ask::search, "Find - ircpp", "Find:", m.tools.search); return {}; }
+        }
         // the tab menu
         if (m.popup_for == Model::PopupFor::tab && m.popup_session != core::SessionId{}) {
             const core::Session* s = m.client.session(m.popup_session);
@@ -1008,6 +1044,9 @@ private:
         after_edit(m);
         m.win.sess.cmd_open = false;
         m.win.sess.chat.scroll.offset.y = 1.0e9f;
+        // the reply bar: this message answers that one
+        if (m.win.sess.reply_open && !typed.starts_with('/')) m.client.reply_to_next = m.reply_msgid;
+        close_reply(m);
         // the user's own commands, then Auto Replace
         if (const auto lines = tools::user_command(m, typed)) {
             Cmd c;
@@ -1037,7 +1076,48 @@ private:
     static Cmd handle(Model& m, msg::ScrollChat s) {
         m.win.sess.chat.scroll.scroll_by({0, s.dy});
         if (m.win.sess.chat.scroll.at_bottom()) m.win.sess.chat.new_lines = 0;
+        // at the top: the server keeps more (chathistory)
+        if (s.dy > 0 && m.win.sess.chat.scroll.offset.y <= 0.5f) return apply(m, m.client.load_older(m.client.focused()));
         return {};
+    }
+    static void close_reply(Model& m) {
+        m.win.sess.reply_open = false;
+        m.reply_msgid.clear();
+    }
+    static Cmd handle(Model& m, msg::CloseReply) { close_reply(m); return {}; }
+    /// Reply to view line `i`: the bar over the input, the caret in it.
+    static void start_reply(Model& m, int i) {
+        const ChatState& ch = m.win.sess.chat;
+        if (i < 0 || i >= static_cast<int>(ch.lines.size()) || ch.lines[static_cast<std::size_t>(i)].msgid.empty()) return;
+        const ChatLine& l = ch.lines[static_cast<std::size_t>(i)];
+        const core::Line* cl = m.client.by_msgid(m.client.focused(), l.msgid);
+        m.reply_msgid = l.msgid;
+        m.win.sess.reply_open = true;
+        m.win.sess.reply_nick = cl != nullptr ? cl->nick : std::string{};
+        std::string q = irc::strip_irc(split_tab(l.text).right);
+        if (q.size() > 120) q = q.substr(0, 120) + "\u2026";
+        m.win.sess.reply_quote = std::move(q);
+        m.win.sess.input.focused = true;
+    }
+    static Cmd handle(Model& m, msg::React r) {
+        const ChatState& ch = m.win.sess.chat;
+        if (r.line < 0 || r.line >= static_cast<int>(ch.lines.size())) return {};
+        return apply(m, m.client.react(m.client.focused(), ch.lines[static_cast<std::size_t>(r.line)].line, r.emoji));
+    }
+    /// A reply's quote: show the message it answers (selected, so it stands out).
+    static Cmd handle(Model& m, msg::ShowLine s) {
+        ChatState& ch = m.win.sess.chat;
+        if (s.line < 0 || s.line >= static_cast<int>(ch.lines.size())) return {};
+        const std::string want = ch.lines[static_cast<std::size_t>(s.line)].reply_msgid;
+        for (int i = 0; i < static_cast<int>(ch.lines.size()); ++i)
+            if (!want.empty() && ch.lines[static_cast<std::size_t>(i)].msgid == want) {
+                chat_select::clear(ch);
+                ch.sel_anchor = ch.sel_end = i;
+                show_line(m, i);
+                return {};
+            }
+        // not loaded: older history might have it
+        return apply(m, m.client.load_older(m.client.focused()));
     }
     static Cmd handle(Model& m, msg::ScrollUsers s) {
         m.win.sess.user_scroll.scroll_by({0, s.dy});
@@ -1476,7 +1556,13 @@ std::optional<Msg> ClientApp::on(const Model& m, const Clicked& c) {
         if (const int i = which(c.node, "ulist", nusers); i >= 0) return msg::NickMenu{i, g_pointer};
         if (const int i = which(c.node, "tree-row", nrows); i >= 0) return msg::TabMenu{i, g_pointer};
         if (const int i = which(c.node, "tab", nrows); i >= 0) return msg::TabMenu{i, g_pointer};
-        if (c.node == node_id("chat")) return msg::ChatMenu{g_pointer};
+        if (c.node == node_id("chat") || which(c.node, "chat-reply", static_cast<int>(w.sess.chat.lines.size())) >= 0) {
+            // the message under the pointer, for Reply / React / Delete
+            const ChatState& ch = w.sess.chat;
+            int line = which(c.node, "chat-reply", static_cast<int>(ch.lines.size()));
+            if (line < 0) line = ch.line_at(c.local.y + std::clamp(ch.scroll.offset.y, 0.0f, ch.scroll.max_offset.y));
+            return msg::ChatMenu{g_pointer, line};
+        }
     }
     // a long menu's scroll arrows
     for (const auto& [sid, st] : m.scrolls) {
@@ -1501,6 +1587,11 @@ std::optional<Msg> ClientApp::on(const Model& m, const Clicked& c) {
     if (const int i = which(c.node, "tab", nrows); i >= 0) return msg::FocusRow{i};
     if (const int i = which(c.node, "ulist", nusers); i >= 0) return msg::PickUser{i, c.count >= 2};
     if (const int i = which(c.node, "ulbtn", static_cast<int>(w.ulist_buttons.size())); i >= 0) return msg::UserButton{i};
+    if (c.node == node_id("reply")) return msg::CloseReply{};
+    // a reaction chip toggles yours; a reply's quote shows what it answers
+    if (const int k = which(c.node, "chat-react", static_cast<int>(w.sess.chat.reacts.size())); k >= 0)
+        return msg::React{w.sess.chat.reacts[static_cast<std::size_t>(k)].first, w.sess.chat.reacts[static_cast<std::size_t>(k)].second};
+    if (const int i = which(c.node, "chat-reply", static_cast<int>(w.sess.chat.lines.size())); i >= 0) return msg::ShowLine{i};
     if (w.sess.cmd_open)
         if (const int i = which(c.node, "cmd", static_cast<int>(w.sess.cmd.items.size())); i >= 0) return msg::CmdPick{i};
     if (c.node == node_id("chat", 1)) return msg::JumpBottom{};
@@ -1636,6 +1727,7 @@ ClientApp::Cmd ClientApp::handle(Model& m, msg::KeyDown k) {
             return handle(m, msg::ScrollChat{k.key == Key::page_up ? page : -page});
         }
         case Key::escape:
+            if (m.win.sess.reply_open) { close_reply(m); return {}; }
             if (in.has_selection()) in.sel_anchor = -1;
             return {};
         default: return {};
@@ -1895,7 +1987,7 @@ int self_check(AppConfig cfg) {
                                    has(core::Ev::join), has(core::Ev::change_nick), mm.prefs.show_marker, mm.cmd_hints,
                                    mm.client.grab_urls, mm.notifications, mm.notify_when_focused, mm.win.menu.tree,
                                    mm.prefs.chat_style, mm.prefs.chat_font, mm.prefs.text_size, mm.client.scrollback,
-                                   mm.client.highlight_words.size());
+                                   mm.client.highlight_words.size()) + std::format("|{}|{}", mm.client.send_typing, mm.client.fetch_history);
             };
             int cat = 0, dead = 0;
             for (const auto& [group, pages] : pref_categories())
@@ -1950,6 +2042,31 @@ int self_check(AppConfig cfg) {
         }
         in(window_of(Tool::preferences), node_id("pref-close"));
         ok(!tools::is_open(M(), Tool::preferences), "Done closes Settings");
+
+        // IRCv3 in the chat: reactions, replies, typing
+        {
+            const auto find = [&](std::string_view id) {
+                const auto& ch = M().win.sess.chat;
+                for (std::size_t k = 0; k < ch.lines.size(); ++k) if (ch.lines[k].msgid == id) return static_cast<int>(k);
+                return -1;
+            };
+            const int d2 = find("d2");
+            ok(d2 >= 0 && M().win.sess.chat.lines[static_cast<std::size_t>(d2)].reactions.size() == 2, "reactions show under their message");
+            app.send(msg::React{d2, "\U0001F389"});
+            ok(M().win.sess.chat.lines[static_cast<std::size_t>(find("d2"))].reactions[0].count == 3, "a click on a reaction adds yours");
+            const int d4 = find("d4");
+            ok(d4 >= 0 && M().win.sess.chat.lines[static_cast<std::size_t>(d4)].reply_nick == "dave", "a reply shows what it answers");
+            app.send(msg::ChatMenu{{200, 200}, d2});
+            const auto& pop = M().win.popup;
+            const auto reply = std::ranges::find(pop, std::string{"_Reply"}, &MenuEntry::label);
+            ok(reply != pop.end(), "a message's menu offers Reply and React");
+            if (reply != pop.end()) app.send(msg::PopupRow{0, static_cast<int>(reply - pop.begin())});
+            ok(M().win.sess.reply_open && M().reply_msgid == "d2", "Reply opens the reply bar");
+            app.type("thanks!");
+            app.press_key(Key::enter, Mods{});
+            app.tick();
+            ok(!M().win.sess.reply_open && M().win.sess.chat.lines.back().reply_msgid == "d2", "the message sent answers it");
+        }
 
         // Stay online: the window, step by step
         app.send(msg::OpenTool{Tool::bouncer});

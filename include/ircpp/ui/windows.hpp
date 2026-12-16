@@ -302,7 +302,9 @@ struct Setting {
         T("Show joins and parts", true), T("Show nick changes", true),
         T("Mark where I stopped reading", true, "A line under the last message you saw"),
         T("Suggest commands as I type /", true),
-        H("History"), N("Scrollback", "2000", "lines", "How much of each conversation to keep"),
+        T("Let others see when I'm typing", true, "On servers that support it (IRCv3 typing)"),
+        H("History"), T("Fetch what I missed", true, "On joining, get the messages from while you were away (servers with chathistory)"),
+        N("Scrollback", "2000", "lines", "How much of each conversation to keep"),
         T("Collect links", true, "Keep the links people post in Window \u2192 Links")};
     if (page == "Notifications") return {
         H("Desktop notifications"), T("Notify me", true, "When someone mentions you or writes to you privately"),

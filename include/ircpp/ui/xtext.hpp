@@ -29,11 +29,27 @@
 
 namespace ircpp::ui {
 
+/// A reaction under a message: the emoji, how many, whether you're one.
+struct ChatReaction {
+    std::string emoji;
+    int count = 0;
+    bool mine = false;
+    std::string who;   ///< "alice, bob" (the tooltip)
+};
+
 struct ChatLine {
     std::string stamp;        ///< already formatted ("12:31 ")
     std::string text;         ///< "left\tright", with mIRC codes
     bool day = false;         ///< a day separator: `text` is the date
     bool selected = false;
+    // IRCv3 (the modern layout shows them)
+    std::size_t line = 0;             ///< the client's absolute line number (0: a day row)
+    std::string msgid;                ///< its id: what replies and reactions point at
+    std::string reply_msgid;          ///< what it answers
+    std::string reply_nick, reply_text;   ///< ... shown above it
+    std::vector<ChatReaction> reactions;
+    bool bot = false;
+    bool mine = false;                ///< you sent it
 };
 
 /// The byte offset of codepoint `cp` in `s` (its size past the end).
@@ -102,6 +118,12 @@ struct ChatState {
     /// the links on screen, in the order xtext() drew them: (line, url).
     /// Link k is the node id_of(id + "-url", k).
     mutable std::vector<std::pair<int, std::string>> urls{};
+    /// the reaction chips on screen, in the order drawn: (view line, emoji).
+    /// Chip k is id_of(id + "-react", k); a reply's quote id_of(id + "-reply", view line).
+    mutable std::vector<std::pair<int, std::string>> reacts{};
+    /// shown under the chat: who is typing ("" none)
+    std::string typing;
+    bool loading_older = false;   ///< asked the server for older messages
     /// the message column, as xtext() last laid it out: where it starts,
     /// how wide it is, one cell and one row of the font
     mutable float text_x = 0, text_w = 0, cell_w = 8, line_h = 16;
@@ -467,10 +489,13 @@ namespace detail {
                                   && shapes[i - 1].nick == shapes[i].nick
                                   && !(marker_shown && static_cast<int>(i) - 1 == s.marker_after);
                 starts_group[i] = !cont;
-                if (cont) { s.body_dy[i] = 1; heights[i] = lh * static_cast<float>(rows) + 2; }
+                // a reply's quote above the text, the reactions under it
+                const float reply_h = l.reply_nick.empty() ? 0.0f : lh + 2;
+                const float react_h = l.reactions.empty() ? 0.0f : 30.0f;
+                if (cont) { s.body_dy[i] = 1 + reply_h; heights[i] = reply_h + lh * static_cast<float>(rows) + react_h + 2; }
                 else {
-                    s.body_dy[i] = 12 + head_h;
-                    heights[i] = 12 + std::max(head_h + lh * static_cast<float>(rows), av) + 2;
+                    s.body_dy[i] = 12 + head_h + reply_h;
+                    heights[i] = 12 + std::max(head_h + reply_h + lh * static_cast<float>(rows) + react_h, av) + 2;
                 }
                 break;
             }
@@ -494,6 +519,7 @@ namespace detail {
     while (last > first && s.tops[last - 1] > hi) --last;
 
     s.urls.clear();
+    s.reacts.clear();
     const std::string url_id = std::string{id} + "-url";
     const Rgb ink0 = L.pal.fg();
     const Rgb dim = ink0.fade(0.5f);
@@ -560,6 +586,9 @@ namespace detail {
                     head.push_back((h(text_owned(std::string{role}) | font(std::round(L.ui_size * 0.72f)) | bold | fg(ink))
                                     | pad(0, 5) | height(15) | center | radius(4) | bg(ink.fade(0.14f))).build());
                 }
+                if (l.bot)
+                    head.push_back((h(text<"bot"> | font(std::round(L.ui_size * 0.72f)) | bold | fg(L.ui.selected_bg))
+                                    | pad(0, 5) | height(15) | center | radius(4) | bg(L.ui.selected_bg.fade(0.14f))).build());
                 if (L.prefs.stamp && !when.empty()) head.push_back(Node(text_owned(when) | font(small) | fg(ink0.fade(0.55f))));
                 column.push_back((h_list(std::move(head), 7) | align(Align::center) | height(head_h)).build());
             } else if (sh.kind != LineShape::message) {
@@ -574,11 +603,46 @@ namespace detail {
                 }
                 body = (node(std::move(body)) | opacity(act ? 1.0f : join || part ? 0.85f : 0.95f)).build();
             }
+            // a reply: the message it answers, quoted above (a click goes to it)
+            const bool is_msg = sh.kind == LineShape::message;
+            if (is_msg && !l.reply_nick.empty()) {
+                const bool hot = u.hov(std::string{id} + "-reply", i);
+                Node q = (h(box() | size(2, lh - 6) | radius(1) | bg(L.ui.selected_bg.fade(0.7f)),
+                            text<"\u21aa"> | font(small) | fg(ink0.fade(0.5f)),
+                            text_owned(l.reply_nick) | font(small) | bold | fg(L.pal[nick_color_index(l.reply_nick)]),
+                            text_owned(l.reply_text.empty() ? std::string{"(a message no longer here)"} : l.reply_text)
+                                | font(small) | fg(ink0.fade(hot ? 0.8f : 0.6f)) | ellipsis | grow(1, 1) | min_size(0, 0))
+                          | gap(6) | align(Align::center) | height(lh) | width(right_w) | margin(0, 0, 2, 0)).build();
+                q.style().id = node_id(std::string{id} + "-reply", i);
+                q.style().cursor = CursorShape::pointer;
+                column.push_back(std::move(q));
+            }
             column.push_back(std::move(body));
+            // reactions: a chip per emoji with its count; yours lit; a click adds or takes yours back
+            if (is_msg && !l.reactions.empty()) {
+                std::vector<Node> chips;
+                for (const ChatReaction& r : l.reactions) {
+                    const std::size_t k = s.reacts.size();
+                    s.reacts.emplace_back(static_cast<int>(i), r.emoji);
+                    const bool hot = u.hov(std::string{id} + "-react", k);
+                    Node c = (h(text_owned(r.emoji) | font(L.ui_size), text_owned(std::to_string(r.count)) | font(small) | bold
+                                                                     | fg(r.mine ? L.ui.selected_bg : ink0.fade(0.7f)))
+                              | gap(5) | align(Align::center) | pad(0, 9) | height(24) | pill
+                              | bg(r.mine ? L.ui.selected_bg.fade(hot ? 0.24f : 0.16f) : ink0.fade(hot ? 0.12f : 0.07f))
+                              | border(1, r.mine ? L.ui.selected_bg.fade(0.6f) : ink0.fade(0.08f))).build();
+                    c.style().id = node_id(std::string{id} + "-react", k);
+                    c.style().cursor = CursorShape::pointer;
+                    chips.push_back(std::move(c));
+                }
+                column.push_back((h_list(std::move(chips), 6) | align(Align::center) | margin(4, 0, 2, 0)).build());
+            }
             Node col = (v_list(std::move(column)) | align(Align::start)).build();
-            const float top = sh.kind == LineShape::message && starts_group[i] ? 12.0f : s.body_dy[i];
+            const float reply_h = is_msg && !l.reply_nick.empty() ? lh + 2 : 0.0f;
+            const float top = is_msg && starts_group[i] ? 12.0f : is_msg ? 1.0f : s.body_dy[i];
             col.style().layout.margin.top = top;
-            Node gut = (h(node(std::move(mark)), node(std::move(gutter))) | align(Align::start) | width(lead + av) | margin(top, 0, 0, 0)).build();
+            // the time beside the text, not beside the quote
+            const float gut_top = is_msg && starts_group[i] ? 12.0f : top + reply_h;
+            Node gut = (h(node(std::move(mark)), node(std::move(gutter))) | align(Align::start) | width(lead + av) | margin(gut_top, 0, 0, 0)).build();
             row = (h(node(std::move(gut)), node(std::move(col)))
                    | gap(col_gap) | align(Align::start) | height(own_h) | fill_width()
                    | bg(l.selected ? L.pal.mark_bg() : L.pal.bg().fade(0.0f))).build();
@@ -599,6 +663,11 @@ namespace detail {
     text_area.style().cursor = CursorShape::text;
     std::vector<Node> layers;
     layers.push_back(std::move(text_area));
+    if (s.loading_older) {
+        Node pill_ = (h(text<"Loading earlier messages\u2026"> | font(std::round(L.ui_size * 0.85f)) | fg(ink0.fade(0.8f)))
+                      | pad(4, 12) | pill | bg(L.pal.bg()) | border(1, ink0.fade(0.12f)) | shadow(6, colors::black.fade(0.15f), {0, 2})).build();
+        layers.push_back((v(h(spacer(), node(std::move(pill_)), spacer())) | pad(8) | size(pct(100), pct(100)) | absolute(0, 0)).build());
+    }
     if (L.prefs.jump_button && s.scroll.scrollable_y() && !s.scroll.at_bottom()) {
         const bool hov = u.hov(id, 1);
         const std::string what = s.new_lines > 0

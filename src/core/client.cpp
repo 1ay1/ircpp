@@ -141,6 +141,12 @@ constexpr std::array wanted_caps{
     std::string_view{"extended-join"}, std::string_view{"server-time"}, std::string_view{"chghost"},
     std::string_view{"message-tags"}, std::string_view{"userhost-in-names"}, std::string_view{"invite-notify"},
     std::string_view{"cap-notify"},
+    // the modern set: your messages come back from the server (with their ids),
+    // history, deletes, read markers shared between clients, renames
+    std::string_view{"batch"}, std::string_view{"echo-message"}, std::string_view{"account-tag"},
+    std::string_view{"setname"}, std::string_view{"draft/chathistory"}, std::string_view{"chathistory"},
+    std::string_view{"draft/read-marker"}, std::string_view{"draft/message-redaction"},
+    std::string_view{"draft/channel-rename"}, std::string_view{"extended-monitor"},
 };
 
 inline constexpr std::string_view version_reply = "ircpp 0.1 - https://github.com/1ay1/ircpp";
@@ -188,6 +194,32 @@ std::optional<Time> parse_server_time(std::string_view s) {
         t += milliseconds{ms};
     }
     return t;
+}
+
+std::string format_server_time(Time t) {
+    using namespace std::chrono;
+    const auto ms = duration_cast<milliseconds>(t.time_since_epoch()).count() % 1000;
+    const std::time_t tt = Clock::to_time_t(t);
+    std::tm tm{};
+    gmtime_r(&tt, &tm);
+    char buf[40];
+    std::strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%S", &tm);
+    return std::format("{}.{:03}Z", buf, ms < 0 ? 0 : ms);
+}
+
+std::string escape_tag(std::string_view v) {
+    std::string out;
+    for (const char c : v) {
+        switch (c) {
+            case ';': out += "\\:"; break;
+            case ' ': out += "\\s"; break;
+            case '\\': out += "\\\\"; break;
+            case '\r': out += "\\r"; break;
+            case '\n': out += "\\n"; break;
+            default: out += c;
+        }
+    }
+    return out;
 }
 
 // ── one incoming message ────────────────────────────────────────────────
@@ -291,7 +323,22 @@ void Client::print(Session& s, Ev ev, std::vector<std::string> args, Time at, Ac
     const EventFormat& f = formats_[static_cast<std::size_t>(ev)];
     if (f.format.empty()) return;   // an emptied format silences the event
     if (!muted.empty() && std::ranges::contains(muted, ev)) return;
-    s.lines.push_back({at, ev, format_event(f.format, args), hilight});
+    Line line{at, ev, format_event(f.format, args), hilight};
+    if (current_ != nullptr) {
+        // what the message carried: its id, who, what it answers, a bot's mark
+        if (const auto id = current_->tag("msgid")) line.msgid = *id;
+        line.nick = current_->source.nick;
+        if (const auto r = current_->tag("+draft/reply")) line.reply_to = *r;
+        else if (const auto r2 = current_->tag("+reply")) line.reply_to = *r2;
+        line.bot = current_->tag("bot").has_value() || current_->tag("draft/bot").has_value();
+    }
+    if (history_) {
+        // a CHATHISTORY batch: kept aside, merged in order when it ends
+        line.history = true;
+        s.history_buf.push_back(std::move(line));
+        return;
+    }
+    s.lines.push_back(std::move(line));
     if (s.lines.size() > scrollback) {
         const std::size_t drop = s.lines.size() - scrollback;
         s.lines.erase(s.lines.begin(), s.lines.begin() + static_cast<std::ptrdiff_t>(drop));
@@ -392,8 +439,13 @@ Effects Client::on_close(ServerId id, std::string_view reason, Time now) {
     if (srv == nullptr || srv->state == LinkState::offline) return {};
     srv->state = LinkState::offline;
     srv->ping_sent.reset();
+    srv->left_at = now;
+    srv->batches.clear();
     for (Session& s : sessions_) {
         if (s.server != id) continue;
+        s.typing.clear();
+        s.history_buf.clear();
+        s.history_loading = false;
         if (s.kind == Kind::channel) {
             s.joined = false;
             s.members.clear();
@@ -412,6 +464,10 @@ void Client::focus(SessionId id) {
         s->unread = 0;
         s->mentions = 0;
         touch(*s);
+        // read-marker: tell the server (and your other clients) it's read
+        const Server* srv = server(s->server);
+        if (srv != nullptr && srv->online() && srv->has_cap("draft/read-marker") && s->kind != Kind::server && !s->lines.empty())
+            outbox_.push_back(fx::Send{srv->id, std::format("MARKREAD {} timestamp={}", s->name, format_server_time(s->lines.back().at))});
     }
     ++rev_;
 }
@@ -560,7 +616,11 @@ Effects Client::close(SessionId id, Time now) {
 }
 
 Effects Client::tick(Time now) {
-    Effects out;
+    Effects out = std::move(outbox_);
+    outbox_.clear();
+    // typing notices expire
+    for (Session& s : sessions_)
+        if (std::erase_if(s.typing, [&](const auto& t) { return t.second <= now; }) > 0) touch(s);
     for (Server& srv : servers_) {
         if (!srv.online()) continue;
         if (srv.ping_sent && now - *srv.ping_sent > lag_interval * 4) {
@@ -603,20 +663,32 @@ Effects Client::on_line(ServerId id, std::string_view raw, Time now) {
         on_numeric(in, *n);
         return out;
     }
-    static constexpr std::array<std::pair<std::string_view, Handler>, 19> handlers{{
+    // the lines this message prints carry its tags; a chathistory batch's
+    // messages are kept aside for merging, and don't notify
+    current_ = &m;
+    history_ = false;
+    if (const auto ref = m.tag("batch"))
+        for (const auto& [r, what] : srv->batches)
+            if (r == *ref && (what.starts_with("chathistory ") || what.starts_with("draft/chathistory "))) history_ = true;
+    struct Done { Client& c; ~Done() { c.current_ = nullptr; c.history_ = false; } } done{*this};
+    static constexpr std::array<std::pair<std::string_view, Handler>, 30> handlers{{
         {"PRIVMSG", &Client::on_privmsg}, {"NOTICE", &Client::on_notice},   {"JOIN", &Client::on_join},
         {"PART", &Client::on_part},       {"QUIT", &Client::on_quit},       {"KICK", &Client::on_kick},
         {"NICK", &Client::on_nick},       {"TOPIC", &Client::on_topic},     {"MODE", &Client::on_mode},
         {"PING", &Client::on_ping},       {"PONG", &Client::on_pong},       {"CAP", &Client::on_cap},
         {"AUTHENTICATE", &Client::on_authenticate}, {"AWAY", &Client::on_away}, {"ACCOUNT", &Client::on_account},
         {"CHGHOST", &Client::on_chghost}, {"INVITE", &Client::on_invite},   {"ERROR", &Client::on_error},
-        {"WALLOPS", &Client::on_notice},
+        {"WALLOPS", &Client::on_notice},  {"BATCH", &Client::on_batch},     {"TAGMSG", &Client::on_tagmsg},
+        {"REDACT", &Client::on_redact},   {"MARKREAD", &Client::on_markread}, {"SETNAME", &Client::on_setname},
+        {"RENAME", &Client::on_rename},   {"FAIL", &Client::on_standard_reply}, {"WARN", &Client::on_standard_reply},
+        {"NOTE", &Client::on_standard_reply}, {"CHATHISTORY", &Client::on_chathistory},
     }};
     if (const auto h = std::ranges::find(handlers, std::string_view{m.command}, &std::pair<std::string_view, Handler>::first);
         h != handlers.end())
         (this->*(h->second))(in);
     else
         print_server(*srv, std::format("{} {}", m.command, join_params(m, 0)), at);
+    if (history_) std::erase_if(out, [](const Effect& e) { return std::holds_alternative<fx::Notify>(e); });
     return out;
 }
 
@@ -629,6 +701,26 @@ void Client::on_cap(In& in) {
         for (auto c : std::views::split(in.m.trailing(), ' ')) {
             std::string_view cap{c.begin(), c.end()};
             if (cap.empty()) continue;
+            // STS: a server that wants TLS says so; on a plain connection, go back on its secure port
+            if (cap.starts_with("sts=") && !in.srv.cfg.tls) {
+                const std::string_view v = cap.substr(4);
+                if (const auto p = v.find("port="); p != std::string_view::npos) {
+                    std::uint16_t port = 0;
+                    const std::string_view digits = v.substr(p + 5);
+                    std::from_chars(digits.data(), digits.data() + digits.size(), port);
+                    if (port != 0) {
+                        in.srv.cfg.tls = true;
+                        in.srv.cfg.port = port;
+                        print(server_tab(in.srv), Ev::server_text,
+                              {std::format("This server only takes secure connections (STS): reconnecting with TLS on port {}", port)}, in.at);
+                        in.out.push_back(fx::Disconnect{in.srv.id});
+                        for (auto e : on_close(in.srv.id, "switching to TLS", in.at)) in.out.push_back(std::move(e));
+                        for (auto e : connect(in.srv.id, in.at)) in.out.push_back(std::move(e));
+                        in.srv.offered_caps.clear();
+                        return;
+                    }
+                }
+            }
             in.srv.offered_caps.emplace_back(cap.substr(0, cap.find('=')));
         }
         if (more) return;
@@ -681,6 +773,11 @@ void Client::registered(In& in) {
     srv.ping_sent.reset();
     print_server(srv, in.m.trailing(), in.at);
     watch_friends(srv, in.out, in.at);
+    // private conversations with something new since we left (soju, Ergo): open and fetch them
+    if (fetch_history && (srv.has_cap("chathistory") || srv.has_cap("draft/chathistory")) && srv.has_cap("batch")) {
+        const Time since = srv.left_at.value_or(in.at - std::chrono::hours{24});
+        send(in, std::format("CHATHISTORY TARGETS timestamp={} timestamp={} 50", format_server_time(since), format_server_time(in.at)));
+    }
     for (const std::string& cmd : srv.cfg.commands)
         for (auto e : input(srv.tab, cmd.starts_with('/') ? cmd : "/" + cmd, in.at)) in.out.push_back(std::move(e));
     // autojoin: channels with keys first, as JOIN wants them paired
@@ -778,16 +875,19 @@ void Client::on_privmsg(In& in) {
               {me || hl ? nick : shown_nick(nick), std::string{text}, mode},
               in.at, hl ? Activity::highlight : Activity::message, hl);
         if (hl) in.out.push_back(fx::Notify{std::format("{} on {}", nick, target), std::string{text}});
-        if (hl) log_mention(srv, target, nick, text, in.at);
+        if (hl && !history_) log_mention(srv, target, nick, text, in.at);
     } else if (in.from_me()) {
         Session& q = open(srv, Kind::query, target);   // a message we sent from elsewhere
         print(q, Ev::your_message, {nick, std::string{text}, ""}, in.at);
     } else {
         Session& q = open(srv, Kind::query, nick);
-        print(q, Ev::private_message, {shown_nick(nick), std::string{text}}, in.at, Activity::highlight, true);
+        print(q, Ev::private_message, {shown_nick(nick), std::string{text}}, in.at, Activity::highlight, !history_);
         in.out.push_back(fx::Notify{nick, std::string{text}});
-        log_mention(srv, nick, nick, text, in.at);
+        if (!history_) log_mention(srv, nick, nick, text, in.at);
     }
+    // a message ends its sender's typing
+    if (Session* s = find_mut(srv.id, to_channel ? target : std::string_view{in.from_me() ? target : std::string_view{nick}}))
+        std::erase_if(s->typing, [&](const auto& t) { return srv.isupport.casemap.equal(t.first, nick); });
 }
 
 void Client::on_notice(In& in) {
@@ -825,12 +925,17 @@ void Client::on_join(In& in) {
     const std::string& nick = in.m.source.nick;
     if (in.from_me()) {
         Session& s = open(srv, Kind::channel, chan);
+        // what to fetch: what was said since the last line we have, else the latest
+        const std::string how = s.lines.empty() ? std::string{"LATEST * 100"}
+                                                : std::format("AFTER timestamp={} 100", format_server_time(s.lines.back().at));
         s.joined = true;
         s.members.clear();
         s.names_open = false;
         ++s.members_rev;
         print(s, Ev::you_joined, {nick, chan, in.m.source.userhost()}, in.at, Activity::none);
         in.out.push_back(fx::Focus{s.id});
+        if (fetch_history && !history_)
+            for (auto e : request_history(srv, s, how)) in.out.push_back(std::move(e));
         return;
     }
     Session* s = find_mut(srv.id, chan);
@@ -1005,6 +1110,252 @@ void Client::on_invite(In& in) {
 }
 
 void Client::on_error(In& in) { print(server_tab(in.srv), Ev::server_error, {std::string{in.m.trailing()}}, in.at); }
+
+// ── IRCv3: batches, history, tags, deletes, read markers ─────────────────────────
+
+Line* Client::find_line(Server& srv, std::string_view target, std::string_view msgid, Session** where) {
+    if (msgid.empty()) return nullptr;
+    const auto look = [&](Session& s) -> Line* {
+        for (auto it = s.lines.rbegin(); it != s.lines.rend(); ++it)
+            if (it->msgid == msgid) { if (where) *where = &s; return &*it; }
+        return nullptr;
+    };
+    if (Session* s = find_mut(srv.id, target)) if (Line* l = look(*s)) return l;
+    for (Session& s : sessions_)
+        if (s.server == srv.id) if (Line* l = look(s)) return l;
+    return nullptr;
+}
+
+Effects Client::request_history(Server& srv, Session& s, std::string_view how) {
+    if (!srv.online() || s.history_loading) return {};
+    const bool v1 = srv.has_cap("chathistory"), draft = srv.has_cap("draft/chathistory");
+    if (!(v1 || draft) || !srv.has_cap("batch")) return {};
+    s.history_loading = true;
+    return {fx::Send{srv.id, std::format("CHATHISTORY {} {}", how.substr(0, how.find(' ')), std::string{s.name} + " " + std::string{how.substr(how.find(' ') + 1)})}};
+}
+
+/// The lines a CHATHISTORY batch brought, put in their place by time; ones
+/// already here (by msgid, or the same nick and text a moment apart) skipped.
+void Client::merge_history(Session& s) {
+    s.history_loading = false;
+    if (s.history_buf.empty()) { s.history_done = true; touch(s); return; }
+    std::size_t added = 0, before_marker = 0;
+    for (Line& h : s.history_buf) {
+        const bool dup = std::ranges::any_of(s.lines, [&](const Line& l) {
+            if (!h.msgid.empty() && l.msgid == h.msgid) return true;
+            const auto gap = l.at > h.at ? l.at - h.at : h.at - l.at;
+            return l.nick == h.nick && gap < std::chrono::seconds{5} && irc::strip_irc(l.text) == irc::strip_irc(h.text);
+        });
+        if (dup) continue;
+        const auto at = std::ranges::upper_bound(s.lines, h.at, {}, &Line::at);
+        const std::size_t idx = static_cast<std::size_t>(at - s.lines.begin());
+        if (s.marker && s.first_line + idx < *s.marker) ++before_marker;
+        s.lines.insert(at, std::move(h));
+        ++added;
+    }
+    s.history_buf.clear();
+    if (s.marker) *s.marker += before_marker;
+    if (added == 0) s.history_done = true;
+    ++s.edit_rev;
+    touch(s);
+}
+
+void Client::on_batch(In& in) {
+    const std::string_view ref = in.m.param(0);
+    if (ref.starts_with('+')) {
+        in.srv.batches.emplace_back(std::string{ref.substr(1)}, std::format("{} {}", in.m.param(1), in.m.param(2)));
+        return;
+    }
+    const auto it = std::ranges::find(in.srv.batches, ref.substr(1), &std::pair<std::string, std::string>::first);
+    if (it == in.srv.batches.end()) return;
+    const std::string what = it->second;
+    in.srv.batches.erase(it);
+    if (what.starts_with("chathistory ") || what.starts_with("draft/chathistory "))
+        if (Session* s = find_mut(in.srv.id, std::string_view{what}.substr(what.find(' ') + 1))) merge_history(*s);
+}
+
+/// CHATHISTORY TARGETS: the conversations with something new; open the
+/// private ones and fetch them (channels fetch their own when joined).
+void Client::on_chathistory(In& in) {
+    if (in.m.param(0) != "TARGETS") return;
+    const std::string_view target = in.m.param(1);
+    if (target.empty() || in.srv.isupport.is_channel(target)) return;
+    Session& q = open(in.srv, Kind::query, target);
+    for (auto e : request_history(in.srv, q, "LATEST * 100")) in.out.push_back(std::move(e));
+}
+
+/// TAGMSG: someone typing, or a reaction.
+void Client::on_tagmsg(In& in) {
+    Server& srv = in.srv;
+    std::string_view target = in.m.param(0);
+    const std::string& nick = in.m.source.nick;
+    const bool to_channel = srv.isupport.is_channel(target);
+    const std::string_view where = to_channel ? target : in.from_me() ? target : std::string_view{nick};
+    if (const auto t = in.m.tag("+typing").has_value() ? in.m.tag("+typing") : in.m.tag("+draft/typing"); t && !in.from_me() && !history_) {
+        Session* s = find_mut(srv.id, where);
+        if (s == nullptr) return;
+        std::erase_if(s->typing, [&](const auto& x) { return srv.isupport.casemap.equal(x.first, nick); });
+        if (*t == "active") s->typing.emplace_back(nick, in.at + std::chrono::seconds{6});
+        else if (*t == "paused") s->typing.emplace_back(nick, in.at + std::chrono::seconds{30});
+        touch(*s);
+        return;
+    }
+    const auto react = in.m.tag("+draft/react").has_value() ? in.m.tag("+draft/react") : in.m.tag("+react");
+    const auto unreact = in.m.tag("+draft/unreact");
+    const auto to = in.m.tag("+draft/reply").has_value() ? in.m.tag("+draft/reply") : in.m.tag("+reply");
+    if ((!react && !unreact) || !to) return;
+    Session* s = nullptr;
+    Line* l = find_line(srv, where, *to, &s);
+    if (l == nullptr) return;
+    const std::string emoji{react ? *react : *unreact};
+    auto r = std::ranges::find(l->reactions, emoji, &Reaction::emoji);
+    if (react) {
+        if (r == l->reactions.end()) { l->reactions.push_back({emoji, {}}); r = l->reactions.end() - 1; }
+        if (!std::ranges::contains(r->nicks, nick)) r->nicks.push_back(nick);
+    } else if (r != l->reactions.end()) {
+        std::erase(r->nicks, nick);
+        if (r->nicks.empty()) l->reactions.erase(r);
+    }
+    ++s->edit_rev;
+    touch(*s);
+}
+
+/// REDACT target msgid [reason]: a message deleted.
+void Client::on_redact(In& in) {
+    Session* s = nullptr;
+    Line* l = find_line(in.srv, in.m.param(0), in.m.param(1), &s);
+    if (l == nullptr || l->redacted) return;
+    l->redacted = true;
+    const auto tab = l->text.find('\t');
+    const bool by_other = !in.m.source.nick.empty() && in.m.source.nick != l->nick;
+    std::string why = by_other ? std::format("deleted by {}", in.m.source.nick) : "message deleted";
+    if (in.m.params.size() > 2 && !in.m.trailing().empty()) why += ": " + std::string{in.m.trailing()};
+    l->text = (tab == std::string::npos ? std::string{} : l->text.substr(0, tab + 1)) + "\x1d\x03" "14(" + why + ")\x0f";
+    l->reactions.clear();
+    ++s->edit_rev;
+    touch(*s);
+}
+
+/// MARKREAD target timestamp=...: read on another client up to there.
+void Client::on_markread(In& in) {
+    Session* s = find_mut(in.srv.id, in.m.param(0));
+    if (s == nullptr) return;
+    const std::string_view ts = in.m.param(1);
+    if (!ts.starts_with("timestamp=")) return;
+    const auto t = parse_server_time(ts.substr(10));
+    if (!t) return;
+    s->read_at = *t;
+    if (s->id != focused_ && !s->lines.empty() && *t >= s->lines.back().at) {
+        s->unread = 0;
+        s->mentions = 0;
+        s->activity = Activity::none;
+        s->marker = s->line_count();
+    }
+    touch(*s);
+}
+
+/// SETNAME: someone's real name changed.
+void Client::on_setname(In& in) {
+    for (Session& s : sessions_)
+        if (s.server == in.srv.id)
+            if (Member* m = member(s, in.m.source.nick, in.srv)) { m->realname = in.m.trailing(); ++s.members_rev; }
+    if (in.from_me()) print_server(in.srv, std::format("Your real name is now {}", in.m.trailing()), in.at);
+}
+
+/// RENAME old new [reason]: a channel got a new name; its tab follows.
+void Client::on_rename(In& in) {
+    Session* s = find_mut(in.srv.id, in.m.param(0));
+    if (s == nullptr) return;
+    s->name = in.m.param(1);
+    print(*s, Ev::generic, {"\x03" "26--\x0f", std::format("{} is now called {}{}", in.m.param(0), in.m.param(1),
+                                                         in.m.params.size() > 2 ? ": " + std::string{in.m.trailing()} : "")}, in.at);
+}
+
+/// FAIL / WARN / NOTE command code [context...] :description.
+void Client::on_standard_reply(In& in) {
+    const std::string_view kind = in.m.command;
+    const std::string_view cmd = in.m.param(0);
+    const std::string mark = kind == "FAIL" ? "\x03" "04\u2715\x0f" : kind == "WARN" ? "\x03" "07\u26a0\x0f" : "\x03" "12\u2139\x0f";
+    if (cmd == "CHATHISTORY") {   // no history here after all: stop waiting
+        for (Session& s : sessions_) if (s.server == in.srv.id) s.history_loading = false;
+        if (kind != "FAIL") return;
+    }
+    print(front(in.srv), Ev::generic, {mark, std::format("{}{}", cmd == "*" ? "" : std::string{cmd} + ": ", in.m.trailing())}, in.at,
+          kind == "FAIL" ? Activity::message : Activity::data);
+}
+
+// ── IRCv3: what the user does ──────────────────────────────────────────────────────
+
+bool Client::can_reply(SessionId id) const {
+    const Session* s = session(id);
+    const Server* srv = s ? server(s->server) : nullptr;
+    return srv != nullptr && srv->online() && s->kind != Kind::server && srv->has_cap("message-tags");
+}
+bool Client::can_redact(SessionId id) const {
+    const Session* s = session(id);
+    const Server* srv = s ? server(s->server) : nullptr;
+    return srv != nullptr && srv->online() && srv->has_cap("draft/message-redaction");
+}
+bool Client::has_history(SessionId id) const {
+    const Session* s = session(id);
+    const Server* srv = s ? server(s->server) : nullptr;
+    return srv != nullptr && (srv->has_cap("chathistory") || srv->has_cap("draft/chathistory")) && srv->has_cap("batch");
+}
+const Line* Client::by_msgid(SessionId id, std::string_view msgid) const {
+    const Session* s = session(id);
+    if (s == nullptr || msgid.empty()) return nullptr;
+    for (auto it = s->lines.rbegin(); it != s->lines.rend(); ++it) if (it->msgid == msgid) return &*it;
+    return nullptr;
+}
+
+Effects Client::typing(SessionId id, std::string_view state) {
+    if (!send_typing || !can_reply(id)) return {};
+    const Session* s = session(id);
+    return {fx::Send{s->server, std::format("@+typing={} TAGMSG {}", state, s->name)}};
+}
+
+Effects Client::react(SessionId id, std::size_t abs, std::string_view emoji) {
+    Session* s = session_mut(id);
+    if (s == nullptr || abs < s->first_line || abs >= s->line_count() || !can_reply(id)) return {};
+    Line& l = s->lines[abs - s->first_line];
+    if (l.msgid.empty() || l.redacted) return {};
+    Server* srv = server(s->server);
+    const auto r = std::ranges::find(l.reactions, emoji, &Reaction::emoji);
+    const bool mine = r != l.reactions.end() && std::ranges::contains(r->nicks, srv->nick);
+    Effects out{fx::Send{srv->id, std::format("@+draft/{}={};+draft/reply={} TAGMSG {}", mine ? "unreact" : "react", escape_tag(emoji),
+                                              escape_tag(l.msgid), s->name)}};
+    if (!srv->has_cap("echo-message")) {   // no echo: show it now
+        if (mine) {
+            std::erase(r->nicks, srv->nick);
+            if (r->nicks.empty()) l.reactions.erase(r);
+        } else if (r != l.reactions.end()) r->nicks.push_back(srv->nick);
+        else l.reactions.push_back({std::string{emoji}, {srv->nick}});
+        ++s->edit_rev;
+        touch(*s);
+    }
+    return out;
+}
+
+Effects Client::redact(SessionId id, std::size_t abs) {
+    Session* s = session_mut(id);
+    if (s == nullptr || abs < s->first_line || abs >= s->line_count() || !can_redact(id)) return {};
+    const Line& l = s->lines[abs - s->first_line];
+    if (l.msgid.empty() || l.redacted) return {};
+    return {fx::Send{s->server, std::format("REDACT {} {}", s->name, l.msgid)}};
+}
+
+Effects Client::load_older(SessionId id) {
+    Session* s = session_mut(id);
+    if (s == nullptr || s->history_done || s->kind == Kind::server) return {};
+    Server* srv = server(s->server);
+    if (srv == nullptr) return {};
+    // before the oldest line we have: by its id when it has one
+    const Line* oldest = nullptr;
+    for (const Line& l : s->lines) if (l.ev != Ev::disconnected && l.ev != Ev::connected) { oldest = &l; break; }
+    const std::string from = oldest == nullptr ? std::string{"*"}
+                           : !oldest->msgid.empty() ? "msgid=" + oldest->msgid : "timestamp=" + format_server_time(oldest->at);
+    return request_history(*srv, *s, std::format("BEFORE {} 100", from));
+}
 
 // ── numerics ────────────────────────────────────────────────────────────
 
@@ -1254,18 +1605,30 @@ Effects Client::input(SessionId sid, std::string_view text, Time now) {
         note("not connected: use /server or the Network List");
         return true;
     };
-    // a message to a channel or a nick; shown locally (no echo-message)
+    // a message to a channel or a nick; shown locally unless the server echoes
+    // it back (echo-message: then it comes with its id, as everyone sees it)
+    const bool echo = srv.has_cap("echo-message");
     const auto say = [&](std::string_view target, std::string_view msg) {
         if (offline()) return;
         Session* dest = find_mut(srv.id, target);
+        // the first chunk answers what the reply bar pointed at
+        std::string reply = srv.has_cap("message-tags") ? std::exchange(reply_to_next, {}) : std::string{};
+        reply_to_next.clear();
         for (const std::string& part : split_message(msg, 400)) {
-            send(std::format("PRIVMSG {} :{}", target, part));
+            send(std::format("{}PRIVMSG {} :{}", reply.empty() ? "" : "@+draft/reply=" + escape_tag(reply) + " ", target, part));
+            if (echo) { reply.clear(); continue; }
             if (dest != nullptr) {
                 const Member* mb = dest->kind == Kind::channel ? member(*dest, srv.nick, srv) : nullptr;
+                const std::size_t had = dest->lines.size();
                 print(*dest, Ev::your_message, {srv.nick, part, mb && mb->top() ? std::string(1, mb->top()) : ""}, now, Activity::none);
+                if (dest->lines.size() > had || (!dest->lines.empty() && dest->lines.size() == scrollback)) {
+                    dest->lines.back().nick = srv.nick;
+                    dest->lines.back().reply_to = reply;
+                }
             } else {
                 print(*session_mut(sid), Ev::message_send, {std::string{target}, part}, now, Activity::none);
             }
+            reply.clear();
         }
     };
 
@@ -1319,6 +1682,7 @@ Effects Client::input(SessionId sid, std::string_view text, Time now) {
             if (here->kind == Kind::server || args.empty()) { note("usage: /me action (in a channel or a query)"); break; }
             if (offline()) break;
             send(std::format("PRIVMSG {} :{}", here_name, irc::make_ctcp("ACTION", args)));
+            if (echo) break;
             Session* h = session_mut(sid);
             const Member* mb = h->kind == Kind::channel ? member(*h, srv.nick, srv) : nullptr;
             print(*h, Ev::your_action, {srv.nick, std::string{args}, mb && mb->top() ? std::string(1, mb->top()) : ""}, now, Activity::none);
@@ -1408,6 +1772,11 @@ Effects Client::input(SessionId sid, std::string_view text, Time now) {
                 send(std::format("PRIVMSG {} :{}", a1, irc::make_ctcp(upper, req_args)));
                 print(*session_mut(sid), Ev::ctcp_send, {std::string{a1}, upper}, now, Activity::none);
             }
+            break;
+        case "setname"_cmd:
+            if (args.empty()) { note("usage: /setname your new real name"); break; }
+            if (!srv.has_cap("setname")) { note("this server can't change your real name while connected (no setname)"); break; }
+            if (!offline()) send("SETNAME :" + std::string{args});
             break;
         case "quote"_cmd: case "raw"_cmd:
             if (args.empty()) { note("usage: /quote RAW LINE"); break; }

@@ -40,7 +40,7 @@ Settings, networks and edited text event formats are saved in
 - channels, queries, the server tab; joins, parts, quits, kicks, nick changes,
   topics, modes (prefixes kept ranked), away status, WHO, WHOIS, CTCP ACTION,
   VERSION, PING, TIME, CLIENTINFO; highlights on your nick as a word
-- 33 `/commands` (`/help` lists them; anything else goes to the server as typed),
+- 34 `/commands` (`/help` lists them; anything else goes to the server as typed),
   a `/` popup that lists them with their usage while you type
 - unread counts and activity colours in the tree, the marker line where you left
   off, day separators, line selection and copy

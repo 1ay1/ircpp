@@ -1647,6 +1647,13 @@ int self_check(AppConfig cfg) {
         app.press_key(Key::page_down, Mods{.ctrl = true});
         ok(M().win.current == 2, "Ctrl+PgDn goes to the next session");
 
+        // the pane dividers show the resize cursor
+        if (const auto r = app.host().node_rect(node_id("pane", 0))) {
+            app.window().move_to(r->center());
+            app.tick();
+            ok(app.host().current_cursor() == CursorShape::col_resize, "the pane divider shows the resize cursor");
+        } else ok(false, "the pane divider is there");
+
         // the Network List and Edit Network: child windows, clicked where their nodes are
         const auto in = [&](std::uint64_t win, std::uint64_t node) {
             const auto r = app.host().child_node_rect(win, node);

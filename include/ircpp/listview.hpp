@@ -34,6 +34,14 @@ struct ListState {
     bool ascending = true;
     bool headers = true;
     bool compact = false;
+    /// The scrolled window's state, in the model: the rows scroll under the
+    /// header and only the visible ones are built. null: show every row.
+    const ScrollState* scroll = nullptr;
+    /// rows in their own colour (the Friends List greys offline ones)
+    std::vector<std::pair<int, Rgb>> row_ink{};
+    /// a cell being edited in place: an entry instead of its text
+    int edit_row = -1, edit_col = -1;
+    std::string edit_text{};
 };
 
 /// Rows: id_of(id, i); header buttons: id_of(id_head, column).
@@ -81,14 +89,24 @@ struct ListState {
         lines.push_back((h_list(std::move(heads)) | fill_width()).build());
         lines.push_back(hline(k.fg.fade(0.18f)));
     }
-    for (std::size_t r = 0; r < s.rows.size(); ++r) {
+    const auto make_row = [&](std::size_t r) {
         const bool sel = std::find(s.selected.begin(), s.selected.end(), static_cast<int>(r)) != s.selected.end();
         const bool hov = u.hov(id, r);
-        const Rgb ink = sel ? k.selected_fg : k.text;
+        Rgb ink = sel ? k.selected_fg : k.text;
+        if (!sel)
+            for (const auto& [i, c] : s.row_ink) if (i == static_cast<int>(r)) ink = c;
         std::vector<Node> cells;
         for (std::size_t c = 0; c < cols.size(); ++c) {
             const std::string v = c < s.rows[r].size() ? s.rows[r][c] : std::string{};
-            if (cols[c].toggle) cells.push_back(cell(c, check_box(u, v == "1", false, true, false)));
+            if (cols[c].toggle) cells.push_back(cell(c, h(node(check_box(u, v == "1", false, true, false))).build()));
+            else if (static_cast<int>(r) == s.edit_row && static_cast<int>(c) == s.edit_col) {
+                Node e = entry(u, std::string{id} + "-edit", s.edit_text, {.focused = true});
+                e.style().layout.min_height = px(row_h - 2);
+                Node holder = (node(std::move(e)) | height(row_h) | pad(1, 0) | align(Align::stretch)).build();
+                if (cols[c].expand) { holder.style().layout.grow = 1; holder.style().layout.shrink = 1; holder.style().layout.min_width = px(w[c]); }
+                else holder.style().layout.width = px(w[c]);
+                cells.push_back(std::move(holder));
+            }
             else {
                 const bool b = std::find(s.bold.begin(), s.bold.end(), static_cast<int>(r)) != s.bold.end();
                 Node t = Node(text_owned(v) | font(fs) | fg(ink));
@@ -100,8 +118,29 @@ struct ListState {
         Node row = (h_list(std::move(cells)) | fill_width()
                     | bg(sel ? k.selected_bg : hov ? k.fg.fade(0.06f) : k.base.fade(0.0f))).build();
         row.style().id = node_id(id, r);
-        lines.push_back(std::move(row));
+        return row;
+    };
+    if (s.scroll == nullptr) {
+        for (std::size_t r = 0; r < s.rows.size(); ++r) lines.push_back(make_row(r));
+        return frame(u, (v_list(std::move(lines)) | fill_both() | bg(k.base)).build());
     }
+    // the scrolled window: rows under a fixed header, a classic scrollbar
+    // only when there is something to scroll (policy automatic)
+    Node body = (virtual_list(*s.scroll, static_cast<int>(s.rows.size()), row_h,
+                              [&](int r) { return make_row(static_cast<std::size_t>(r)); })
+                 | scroll(*s.scroll) | grow(1, 1) | min_size(0, 0) | clip).build();
+    body.style().id = node_id(std::string{id} + "-area");
+    std::vector<Node> area;
+    area.push_back(std::move(body));
+    if (s.scroll->scrollable_y()) {
+        if (u.L.overlay_scrollbars) {
+            area.push_back(vscroll_indicator(u, *s.scroll, k.fg));
+            lines.push_back((z(std::move(area)) | grow(1, 1) | min_size(0, 0)).build());
+            return frame(u, (v_list(std::move(lines)) | fill_both() | bg(k.base)).build());
+        }
+        area.push_back(vscrollbar(u, *s.scroll, k.fg, k.bg));
+    }
+    lines.push_back((h_list(std::move(area)) | align(Align::stretch) | grow(1, 1) | min_size(0, 0)).build());
     return frame(u, (v_list(std::move(lines)) | fill_both() | bg(k.base)).build());
 }
 

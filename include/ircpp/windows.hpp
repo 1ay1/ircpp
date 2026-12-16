@@ -5,15 +5,20 @@
 //   network_edit      "Edit Libera.Chat - ircpp"
 //   preferences       "Preferences - ircpp", every page
 //   channel_list      "Channel List (Libera.Chat) - ircpp"
-//   ban_list          //   file_transfers    "Uploads and Downloads - ircpp"
-//   utility_list      the plain list windows: Ignore, Friends, URL Grabber,
-//                     Plugins and Scripts, DCC Chat, Mentions
+//   ban_list          "Ban List (#ircpp) - ircpp"
+//   file_transfers    "Uploads and Downloads - ircpp"
+//   utility_list      a plain list and a row of buttons
 //   about             "About ircpp"
+//
+// The utility windows are in utility.hpp, the Settings editors in
+// editors.hpp, the bouncer in bouncer.hpp, the menus and prompts in
+// popups.hpp.
 //
 // Each takes its state and returns the window's content (the OS draws the
 // title bar). Sizes are the GTK defaults, in window_size().
 
 #include "dialog.hpp"
+#include "editors.hpp"
 #include "listview.hpp"
 #include "menu.hpp"
 
@@ -33,6 +38,15 @@ namespace ircpp {
     if (which == "file-transfers") return {700, 280};
     if (which == "dcc-chat") return {550, 180};
     if (which == "about") return {420, 360};
+    if (which == "friends") return {400, 250};
+    if (which == "url-grabber") return {400, 256};
+    if (which == "raw-log" || which == "mentions") return {640, 320};
+    if (which == "plugins" || which == "ignore-list") return {700, 300};
+    if (which == "jump-to") return {360, 320};
+    if (which == "edit-list") return {450, 250};
+    if (which == "text-events") return {600, 455};
+    if (which == "keys") return {600, 360};
+    if (which == "bouncer") return {560, 420};
     return {500, 360};
 }
 
@@ -45,6 +59,7 @@ struct NetworkListState {
     int selected = 0;
     std::string filter;
     bool skip = false, favourites_only = false;
+    ScrollState scroll{};
 };
 
 [[nodiscard]] inline Node network_list(const Ui& u, const NetworkListState& s) {
@@ -59,6 +74,7 @@ struct NetworkListState {
     ls.selected = {s.selected};
     ls.bold = s.favourites;
     ls.headers = false;
+    ls.scroll = &s.scroll;
     Node list = list_view(u, "nl-net", "nl-head", {{"Network", 0, true}}, ls);
     const auto side_btn = [&](std::string_view l, std::size_t i) {
         return button(u, "nl-btn", l, {.min_width = 85}, i);
@@ -357,6 +373,7 @@ namespace detail {
 struct PrefsState {
     std::string page = "Appearance";
     std::string note = "Changes are applied and saved as you make them.";
+    SoundsState sounds{};
 };
 
 [[nodiscard]] inline Node preferences(const Ui& u, const PrefsState& s, bool mac = false) {
@@ -379,7 +396,10 @@ struct PrefsState {
         }
     }
     Node cats = frame(u, (v_list(std::move(tree)) | width(170) | fill_height() | bg(L.ui.base)).build());
-    Node page = frame(u, (node(pref_page_view(u, s.page, pref_page(s.page, mac))) | clip | fill_both() | bg(L.ui.bg)).build());
+    Node page = s.page == "Sounds"
+        ? frame(u, (v(h(text<"Sounds"> | font(L.ui_size * 1.2f) | bold | fg(L.ui.fg)) | margin(8, 7, 0, 7),
+                      node(sounds_page(u, s.sounds)) | grow(1, 1) | min_size(0, 0)) | fill_both() | bg(L.ui.bg)).build())
+        : frame(u, (node(pref_page_view(u, s.page, pref_page(s.page, mac))) | clip | fill_both() | bg(L.ui.bg)).build());
     return (v(h(node(std::move(cats)), node(std::move(page)) | grow(1, 1) | min_size(0, 0)) | gap(4) | grow(1, 1) | min_size(0, 0),
               h(dim_label(u, s.note) | grow(), node(button(u, "pref-close", "_Close", {.is_default = true, .min_width = 85})))
                   | gap(8) | align(Align::center))
@@ -393,6 +413,7 @@ struct ChannelListState {
     int selected = -1;
     int users_total = 0, channels_total = 0;
     std::string find;
+    ScrollState scroll{};
 };
 
 [[nodiscard]] inline Node channel_list(const Ui& u, const ChannelListState& s) {
@@ -401,6 +422,7 @@ struct ChannelListState {
     if (s.selected >= 0) ls.selected = {s.selected};
     ls.sort_column = 0;
     ls.compact = true;
+    ls.scroll = &s.scroll;
     int users = 0;
     for (const auto& r : s.channels) users += r.size() > 1 ? std::atoi(r[1].c_str()) : 0;
     const std::string caption = "Displaying " + std::to_string(users) + "/" + std::to_string(s.users_total) + " users on " +

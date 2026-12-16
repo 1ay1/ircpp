@@ -82,8 +82,9 @@ int main() {
         ok(!has_id(button(u, "ok", "_OK", {.sensitive = false}), node_id("ok")), "an insensitive button can't be clicked");
         ok(has_id(check(u, "opt", true, "x", true, 3), node_id("opt", 3)), "an indexed check names id_of(id, i)");
         const auto menus = main_menu({});
-        ok(menus.size() == 7 && mnemonic_strip(menus[1].title) == "View", "seven menus, View second");
-        ok(has_id(menubar(u, "mb", menus, -1), node_id("mb", 6)), "every menu title is clickable");
+        ok(menus.size() == 6 && mnemonic_strip(menus[1].title) == "View", "six menus, View second (Usermenu off)");
+        ok(has_id(menubar(u, "mb", menus, -1), node_id("mb", 5)), "every menu title is clickable");
+        ok(main_menu({.usermenu = true}).size() == 7, "gui_usermenu adds the Usermenu");
 
         std::vector<ChanItem> chans{{"Libera", ChanKind::server}, {"#ircpp", ChanKind::channel, 0},
                                     {"OFTC", ChanKind::server, -1, Activity::none, 0, 0, true}, {"#hidden", ChanKind::channel, 2}};
@@ -106,6 +107,76 @@ int main() {
             inside = inside && k.frame().left() >= 0 && k.frame().top() >= 0 && k.frame().right() <= 960.5f && k.frame().bottom() <= 600.5f;
         ok(inside, "nothing spills out of the window");
         ok(window_title(L, w) == "ircpp @ Libera.Chat / #ircpp (+nt) - ircpp", "the title names nick, network and channel");
+        ok(has_id(root, node_id("pane", 0)) && has_id(root, node_id("pane", 1)), "both pane dividers can be grabbed");
+    }
+
+    std::printf("menus\n");
+    {
+        const auto um = url_menu("https://example.org/a-very-long-path/that-goes-on-and-on-and-on/index.html");
+        ok(!um[0].sensitive && um[0].label.size() == 51, "a long URL heads its menu, cut to 48 + ...");
+        ok(url_menu("ircs://irc.libera.chat")[2].label == "Connect", "irc:// links get Connect");
+        const auto cm = chan_menu("#x", true, false, true);
+        ok(cm[2].label == "Focus Channel" && cm.back().on, "a joined channel: Focus, Part, Cycle, Autojoin ticked");
+        ok(chan_menu("#x", false, false, false)[2].label == "Join Channel", "not joined: Join Channel");
+        const auto tm = tab_menu("#x", TabKind::channel);
+        ok(tm[0].markup == MenuEntry::heading && tm[3].sub.size() == 4, "tab menu: blue heading, four Settings for a channel");
+        ok(tab_menu("net", TabKind::server)[3].sub.size() == 2, "two Settings for a server");
+        const auto im = input_menu(false, "teh", {"the"});
+        ok(im[0].label == "Spelling Suggestions" && !im[2].sensitive, "input menu: suggestions, Cut greyed without a selection");
+        ok(im.back().sub[5].sub[3].swatch == 3, "Colors 0-7 are swatches");
+        ok(nick_menu("a")[7].sub[6].sub.size() == 12, "Operator Actions > Kick/Ban: twelve");
+        ok(text_menu({}, false)[8].kind == MenuEntry::submenu, "the chat menu carries the main menu");
+    }
+
+    std::printf("windows\n");
+    {
+        const Look L = Look::light();
+        Ctx c{{700, 500}, 1.0f, 0.0, L.theme(), nullptr};
+        Ui u{L, c};
+        const auto lays = [&](Node n, const char* what) {
+            layout::layout_tree(n, {700, 500}, c.measurer());
+            ok(n.frame().width() == 700 && n.frame().height() == 500, what);
+            return n;
+        };
+        FriendsState fs;
+        fs.friends = {{"alice", "Libera.Chat", true}, {"bob", "OFTC", false}};
+        fs.selected = 1;
+        Node fr = lays(friends_list(u, fs), "Friends List fills its window");
+        ok(has_id(fr, node_id("fr-btn", 0)) && !has_id(fr, node_id("fr-btn", 2)), "Open Dialog is off for an offline friend");
+        Node ig = lays(ignore_list(u, {{"*!*@x"}}, -1), "Ignore list fills its window");
+        ok(!has_id(ig, node_id("ig-btn", 1)), "Delete needs a selection");
+        static EditListState es;
+        es.rows = editlist_preset("commands").rows;
+        ok(es.rows.size() == 30 && es.rows[0][0] == "ACTION", "User Commands come with their defaults");
+        ok(editlist_preset("replace").col2 == "Replace with", "Auto Replace names its columns");
+        lays(edit_list(u, editlist_preset("commands"), es), "the list editor fills its window");
+        static TextEventsState te;
+        lays(text_events(u, te), "Text Events fills its window");
+        ok(format_event("%C18*$t%B$1%O $2", {"a", "waves"}) == "\00318*\t\002a\017 waves", "formats turn into mIRC codes");
+        static KeysState ks;
+        ok(ks.keys.size() > 30 && ks.keys[0].action == "Change Page", "the default key bindings");
+        lays(keyboard_shortcuts(u, ks), "Keyboard Shortcuts fills its window");
+        JumpToState j;
+        j.rows = {{"#debian", "OFTC"}, {"#linux", "L"}, {"Libera.Chat", ""}, {"dave", "L"}};
+        j.query = "de";
+        const auto m = jump_matches(j);
+        ok(m.size() == 2 && m[0].first == "#debian", "Jump To: a prefix (past the #) ranks first");
+        lays(char_chart(u), "the Character Chart lays out");
+        static BouncerWizardState bw;
+        for (auto p : {BouncerWizardState::choose, BouncerWizardState::bouncer, BouncerWizardState::networks,
+                       BouncerWizardState::persist, BouncerWizardState::explain}) {
+            bw.page = p;
+            Node n = bouncer_wizard(u, bw);
+            layout::layout_tree(n, {560, 500}, c.measurer());
+            ok(has_id(n, node_id("bw-btn", 1)), "every wizard page has Cancel");
+        }
+        static BouncerWindowState bn;
+        lays(bouncer_window(u, bn), "the Bouncer window fills its window");
+        static FileChooserState fc;
+        lays(file_chooser(u, fc), "the file chooser fills its window");
+        Node e = entry(u, "e", "teh cat", {.focused = true, .sel_from = 4, .sel_to = 7, .misspelled = {{0, 3}}});
+        layout::layout_tree(e, {300, 30}, c.measurer());
+        ok(e.children().size() >= 1, "an entry with a selection and a misspelling builds");
     }
 
     std::printf("%s\n", fails == 0 ? "PASS" : "FAIL");

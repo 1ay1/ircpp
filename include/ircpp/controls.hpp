@@ -22,6 +22,8 @@
 #include "ircfmt.hpp"
 #include "ui.hpp"
 
+#include <mayag/widget/virtual_list.hpp>
+
 #include <optional>
 
 namespace ircpp {
@@ -102,6 +104,24 @@ struct ButtonOpts {
     return face;
 }
 
+/// GtkButtonBox SPREAD: a homogeneous row, every button at least 85px and
+/// centred in its equal share. Buttons: id_of(id, i).
+[[nodiscard]] inline Node spread_buttons(const Ui& u, std::string_view id, const std::vector<std::string>& labels,
+                                         const std::vector<bool>& sensitive = {}, float margin_px = 5) {
+    std::vector<Node> slots;
+    for (std::size_t i = 0; i < labels.size(); ++i) {
+        const bool sens = i >= sensitive.size() || sensitive[i];
+        slots.push_back((h(node(button(u, id, labels[i], {.sensitive = sens, .min_width = 85}, i))) | center | grow(1, 1)).build());
+    }
+    return (h_list(std::move(slots)) | pad(margin_px) | fill_width()).build();
+}
+
+/// A tooltip: alpha(@theme_bg_color, .97), 1px @borders, no shadow.
+[[nodiscard]] inline Node tooltip(const Ui& u, std::string_view text_) {
+    return (h(text_owned(std::string{text_}) | font(u.L.ui_size) | fg(u.L.ui.fg) | wrap_text | max_size(360, 2000))
+            | pad(6, 10) | radius(6) | bg(u.L.ui.bg.fade(0.97f)) | border(1, u.L.ui.borders)).build();
+}
+
 /// The row of buttons at the bottom of a dialog (its action area):
 /// right-aligned, 6px apart, every button at least 85px wide.
 [[nodiscard]] inline Node dialog_buttons(std::vector<Node> buttons, float margin = 6) {
@@ -119,7 +139,21 @@ struct EntryOpts {
     bool  input_style = false; ///< the input box with gui_input_style: chat font + colours, square
     float width     = 0;       ///< 0: grow
     int   caret     = -1;      ///< caret after this many bytes; -1: the end
+    int   sel_from  = -1;      ///< a selection [sel_from, sel_to) in bytes
+    int   sel_to    = -1;
+    /// misspelled words [from, to) in bytes: COL_SPELL's wavy underline
+    std::vector<std::pair<int, int>> misspelled{};
 };
+
+namespace detail {
+/// PANGO_UNDERLINE_ERROR: a 2px-period zigzag, 1px thick, under a word
+[[nodiscard]] inline Node squiggle(float w, Rgb c) {
+    std::vector<Node> bits;
+    for (float x = 0; x + 1 < w; x += 2)
+        bits.push_back((box() | size(2, 1) | bg(c) | margin(static_cast<int>(x / 2) % 2 == 0 ? 0.0f : 1.0f, 0, 0, 0)).build());
+    return (h_list(std::move(bits)) | align(Align::start) | size(w, 2)).build();
+}
+}  // namespace detail
 
 [[nodiscard]] inline Node entry(const Ui& u, std::string_view id, std::string_view value,
                                 EntryOpts o = {}, std::size_t i = no_index) {
@@ -137,14 +171,39 @@ struct EntryOpts {
     if (shown.empty() && !o.placeholder.empty() && !focus) {
         kids.push_back((text_owned(o.placeholder) | font(fs) | fg(L.ui.dim)).build());
     } else {
-        const std::size_t at = o.caret < 0 ? shown.size() : std::min(shown.size(), static_cast<std::size_t>(o.caret));
-        auto run = [&](std::string s) {
-            auto t = text_owned(std::move(s)) | font(fs) | fg(ink) | rigid;
-            return is_input ? Node(std::move(t) | monospace) : Node(std::move(t));
+        const std::size_t n = shown.size();
+        const auto clampi = [&](int x) { return x < 0 ? n : std::min(n, static_cast<std::size_t>(x)); };
+        const std::size_t at = clampi(o.caret);
+        std::size_t s0 = 0, s1 = 0;
+        if (!o.password && o.sel_from >= 0 && o.sel_to >= 0 && o.sel_from != o.sel_to) {
+            s0 = clampi(std::min(o.sel_from, o.sel_to));
+            s1 = clampi(std::max(o.sel_from, o.sel_to));
+        }
+        // cut the text wherever its look changes: the caret, the selection,
+        // a misspelled word
+        std::vector<std::size_t> cuts{0, n, at, s0, s1};
+        if (!o.password)
+            for (auto [a, b] : o.misspelled) { cuts.push_back(clampi(a)); cuts.push_back(clampi(b)); }
+        std::sort(cuts.begin(), cuts.end());
+        cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+        const auto run = [&](std::size_t a, std::size_t b) {
+            const bool sel = a >= s0 && b <= s1 && s1 > s0;
+            bool bad = false;
+            if (!o.password)
+                for (auto [x, y] : o.misspelled) bad |= static_cast<int>(a) >= x && static_cast<int>(b) <= y;
+            std::string s = shown.substr(a, b - a);
+            const float w = u.advance(s, fs, is_input);
+            auto t = text_owned(std::move(s)) | font(fs) | fg(sel ? L.ui.selected_fg : ink) | rigid;
+            Node tn = is_input ? Node(std::move(t) | monospace) : Node(std::move(t));
+            if (sel) tn.style().fill = solid_fill(focus ? L.ui.selected_bg : L.ui.fg.fade(0.25f));
+            if (!bad || sel) return tn;
+            return (z(node(std::move(tn)), node(detail::squiggle(w, L.pal[COL_SPELL])) | absolute(0, std::round(fs * 1.2f)))).build();
         };
-        if (at > 0) kids.push_back(run(shown.substr(0, at)));
-        if (focus) kids.push_back((box() | size(1, fs + 2) | bg(ink)).build());   // the caret
-        if (at < shown.size()) kids.push_back(run(shown.substr(at)));
+        for (std::size_t k = 0; k + 1 < cuts.size(); ++k) {
+            if (focus && cuts[k] == at && s1 == s0) kids.push_back((box() | size(1, fs + 2) | bg(ink)).build());   // the caret
+            kids.push_back(run(cuts[k], cuts[k + 1]));
+        }
+        if (focus && at == n && s1 == s0) kids.push_back((box() | size(1, fs + 2) | bg(ink)).build());
     }
     std::vector<Node> row;
     row.push_back((h_list(std::move(kids)) | align(Align::center) | grow() | clip).build());

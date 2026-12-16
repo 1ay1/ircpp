@@ -22,6 +22,7 @@ namespace {
 std::string g_scene = "main";   // what --scene asked for, for the live window
 bool g_dark = false;
 Vec2 g_size{960, 600};
+Vec2 g_pointer{};               // the last pointer position: where a right-click menu opens
 }  // namespace
 
 struct Gallery {
@@ -58,7 +59,19 @@ struct Gallery {
     }
 
     static std::optional<Msg> on(const Model& m, const Clicked& c) {
-        if (auto r = route_click(m.s, c)) return Act{*r};
+        if (auto r = route_click(m.s, c, g_pointer)) return Act{*r};
+        return std::nullopt;
+    }
+    static std::optional<Msg> on(const Model&, const MouseMove& mv) {
+        g_pointer = mv.position;
+        return std::nullopt;
+    }
+    static std::optional<Msg> on(const Model& m, const Pressed& p) {
+        if (auto r = route_press(m.s, p)) return Act{*r};
+        return std::nullopt;
+    }
+    static std::optional<Msg> on(const Model& m, const Dragged& d) {
+        if (auto r = route_drag(m.s, d)) return Act{*r};
         return std::nullopt;
     }
     static std::optional<Msg> on(const Model& m, const Scrolled& s) {
@@ -66,7 +79,7 @@ struct Gallery {
         return std::nullopt;
     }
     static std::optional<Msg> on(const Model& m, const KeyEvent& k) {
-        if (k.key == Key::escape && m.s.win.menu_open < 0) return Quit{};
+        if (k.key == Key::escape && m.s.win.menu_open < 0 && !m.s.win.popup_at) return Quit{};
         if (auto r = route_key(m.s, k)) return Act{*r};
         return std::nullopt;
     }
@@ -179,6 +192,77 @@ int main(int argc, char** argv) {
             app.press_key(Key::escape, Mods{});
             app.tick();
             ok(app.model().s.win.menu_open < 0, "Escape closes the menu");
+
+            // menus by keyboard: F10 opens the first, Right moves along, Down walks the rows
+            app.press_key(Key::f10, Mods{});
+            app.press_key(Key::right, Mods{});
+            ok(app.model().s.win.menu_open == 1 && app.model().s.win.menu_hover == 0, "F10 then Right: View, first row");
+            app.press_key(Key::down, Mods{});
+            ok(app.model().s.win.menu_hover == 1, "Down moves to the next row");
+            for (int i = 0; i < 4; ++i) app.press_key(Key::down, Mods{});
+            ok(app.model().s.win.menu_hover == 6, "Down skips the separator");
+            app.press_key(Key::right, Mods{});
+            ok(app.model().s.win.sub_open == 6 && app.model().s.win.menu_sub_hover == 0, "Right opens the submenu");
+            app.press_key(Key::enter, Mods{});
+            ok(app.model().s.win.menu_open < 0 && !app.model().s.win.menu.tree, "Enter picks Tabs and closes the menu");
+
+            // dragging the left pane divider
+            const float before = app.model().s.prefs.pane_left;
+            const Vec2 at = app.center_of(node_id("pane", 0));
+            app.window().press(at);
+            app.tick();
+            app.window().move_to({at.x + 30, at.y});
+            app.tick();
+            app.window().move_to({at.x + 60, at.y});
+            app.tick();
+            app.window().release({at.x + 60, at.y});
+            app.tick();
+            ok(std::abs(app.model().s.prefs.pane_left - (before + 60)) < 1.0f, "dragging the divider resizes the left pane");
+
+            // the input box: type, move the caret, select, replace
+            app.type("hello world");
+            app.press_key(Key::home, Mods{});
+            app.press_key(Key::right, Mods{});
+            Mods shift{};
+            shift.shift = true;
+            for (int i = 0; i < 4; ++i) app.press_key(Key::right, shift);
+            ok(app.model().s.win.sess.input.has_selection(), "Shift+Right selects");
+            app.type("ELLO");
+            ok(app.model().s.win.sess.input.text == "hELLO world", "typing replaces the selection");
+            app.press_key(Key::end, Mods{});
+            app.press_key(Key::backspace, Mods{});
+            ok(app.model().s.win.sess.input.text == "hELLO worl", "Backspace at the end deletes one");
+            app.type(" teh");
+            ok(app.model().s.win.sess.input.misspelled.size() == 1, "a misspelled word is marked");
+
+            // right-click a nick: its menu, two submenus deep
+            app.window().click(app.center_of(node_id("ulist", 2)), MouseButton::right);
+            app.tick();
+            ok(app.model().s.win.popup_at.has_value() && app.model().s.win.popup.size() == 8, "right-click on a nick opens its menu");
+            app.click(node_id("popup", 7));
+            ok(app.model().s.win.popup_sub == 7, "clicking Operator Actions opens it");
+            app.press_key(Key::escape, Mods{});
+            ok(!app.model().s.win.popup_at.has_value(), "Escape closes the popup");
+
+            // a drag in the chat selects lines
+            const auto r = app.node_rect(node_id("chat"));
+            if (r) {
+                app.window().press({r->left() + 200, r->top() + 30});
+                app.tick();
+                app.window().move_to({r->left() + 200, r->top() + 80});
+                app.tick();
+                app.window().move_to({r->left() + 200, r->top() + 120});
+                app.tick();
+                app.window().release({r->left() + 200, r->top() + 120});
+                app.tick();
+                const ChatState& ch = app.model().s.win.sess.chat;
+                ok(ch.sel_anchor >= 0 && ch.sel_end > ch.sel_anchor, "dragging in the chat selects lines");
+            } else ok(false, "the chat box is on screen");
+
+            // the user list scrolls
+            app.window().scroll(app.center_of(node_id("ulist", 2)), {0, -200});
+            app.tick();
+            ok(app.model().s.win.sess.user_scroll.offset.y > 0, "the user list scrolls");
             std::printf("%s\n", fails == 0 ? "PASS" : "FAIL");
             return fails;
         });

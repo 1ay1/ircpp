@@ -37,14 +37,19 @@ struct User {
 }
 
 /// The user list. Rows: id_of(id, i); `selected` marks rows by index.
+/// With `scroll` (in the model) the rows scroll, only the visible ones are
+/// built, and the scroll area is id_of(id + "-area").
 [[nodiscard]] inline Node user_list(const Ui& u, std::string_view id, const std::vector<User>& users,
-                                    const std::vector<int>& selected = {}) {
+                                    const std::vector<int>& selected = {}, const ScrollState* sc = nullptr) {
     const Look& L = u.L;
     const float row_h = u.list_row();
     const float top = L.prefs.compact ? 2.0f : 4.0f, bottom = L.prefs.compact ? 1.0f : 3.0f;
-    std::vector<Node> rows;
-    rows.reserve(users.size());
-    for (std::size_t i = 0; i < users.size(); ++i) {
+    // with hostnames the nicks are a column as wide as the widest one
+    float nick_w = 0;
+    if (L.prefs.ulist_hosts)
+        for (const User& x : users)
+            nick_w = std::max(nick_w, u.advance(x.nick, L.list_font(), true) + (L.prefs.ulist_icons ? 0.0f : u.cell()));
+    const auto make_row = [&](std::size_t i) {
         const User& usr = users[i];
         const bool sel = std::find(selected.begin(), selected.end(), static_cast<int>(i)) != selected.end();
         const bool hov = u.hov(id, i);
@@ -57,16 +62,37 @@ struct User {
         // the icon column, then the nick column (each cell padded 4px a side)
         if (L.prefs.ulist_icons) cells.push_back((node(ulist_icon(usr.prefix)) | margin(0, 12, 0, 2)).build());
         else if (usr.prefix != Prefix::none) nick = std::string(1, prefix_char(usr.prefix)) + nick;
-        cells.push_back((text_owned(nick) | font(L.list_font()) | monospace | fg(ink) | clip_text | grow(1, 1)).build());
-        if (L.prefs.ulist_hosts && !usr.host.empty())
+        const bool hosts = L.prefs.ulist_hosts && !usr.host.empty();
+        Node nk = (text_owned(nick) | font(L.list_font()) | monospace | fg(ink) | clip_text).build();
+        if (hosts) nk.style().layout.width = px(nick_w);
+        else { nk.style().layout.grow = 1; nk.style().layout.shrink = 1; nk.style().layout.min_width = px(0); }
+        cells.push_back(std::move(nk));
+        if (hosts)
             cells.push_back((text_owned(usr.host) | font(L.list_font()) | monospace | fg(sel ? ink : L.list_fg().fade(0.7f))
-                             | margin(0, 0, 0, 8)).build());
+                             | clip_text | grow(1, 1) | min_size(0, 0) | margin(0, 0, 0, 8)).build());
         Node r = (h_list(std::move(cells)) | align(Align::center) | pad(top, 4, bottom, 4) | height(row_h) | fill_width()
                   | bg(sel ? L.list_sel_bg() : hov ? L.list_fg().fade(0.06f) : L.list_bg().fade(0.0f))).build();
         r.style().id = node_id(id, i);
-        rows.push_back(std::move(r));
+        return r;
+    };
+    if (sc == nullptr) {
+        std::vector<Node> rows;
+        rows.reserve(users.size());
+        for (std::size_t i = 0; i < users.size(); ++i) rows.push_back(make_row(i));
+        return (v_list(std::move(rows)) | fill_width() | bg(L.list_bg()) | clip).build();
     }
-    return (v_list(std::move(rows)) | fill_width() | bg(L.list_bg()) | clip).build();
+    Node body = (virtual_list(*sc, static_cast<int>(users.size()), row_h,
+                              [&](int i) { return make_row(static_cast<std::size_t>(i)); })
+                 | scroll(*sc) | grow(1, 1) | min_size(0, 0) | clip).build();
+    body.style().id = node_id(std::string{id} + "-area");
+    std::vector<Node> area;
+    area.push_back(std::move(body));
+    if (sc->scrollable_y()) {
+        if (L.overlay_scrollbars) area.push_back(vscroll_indicator(u, *sc, L.list_fg()));
+        else area.push_back(vscrollbar(u, *sc, L.ui.fg, L.ui.bg));
+    }
+    if (L.overlay_scrollbars) return (z(std::move(area)) | fill_both() | bg(L.list_bg())).build();
+    return (h_list(std::move(area)) | align(Align::stretch) | fill_both() | bg(L.list_bg())).build();
 }
 
 /// The network meters under the list.

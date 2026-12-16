@@ -40,6 +40,23 @@ struct ChatState {
     int hover_url_line = -1;  ///< the line whose link the pointer is on
     int new_lines = 0;        ///< lines that came in while scrolled up
     ScrollState scroll{};     ///< offset.y huge: stuck to the bottom
+    /// a drag selection, whole lines [min, max] of the two (-1: none)
+    int sel_anchor = -1, sel_end = -1;
+    /// where each line starts, in content px: written by xtext() as it
+    /// lays the lines out, so a press can be mapped to a line
+    mutable std::vector<float> tops{};
+
+    [[nodiscard]] bool in_selection(int i) const noexcept {
+        if (sel_anchor < 0 || sel_end < 0) return false;
+        return i >= std::min(sel_anchor, sel_end) && i <= std::max(sel_anchor, sel_end);
+    }
+    /// the line at content y (from tops)
+    [[nodiscard]] int line_at(float y) const noexcept {
+        if (tops.empty()) return -1;
+        const auto it = std::upper_bound(tops.begin(), tops.end(), y);
+        const int i = static_cast<int>(it - tops.begin()) - 1;
+        return std::clamp(i, 0, static_cast<int>(lines.size()) - 1);
+    }
 };
 
 inline constexpr float xtext_margin = 2.0f;        // the left margin
@@ -130,6 +147,31 @@ namespace detail {
     return std::ceil(indent / space) * space;
 }
 
+/// How many rows a message wraps to in `width` px of the (monospace) chat
+/// font: word wrap, as the paragraph does it.
+[[nodiscard]] inline int chat_rows(const Ui& u, std::string_view right, float width) {
+    const float cell = std::max(u.cell(), 1.0f);
+    const int cols = std::max(static_cast<int>(width / cell), 1);
+    const std::string s = strip_irc(right);
+    int rows = 1, col = 0;
+    std::size_t i = 0;
+    while (i < s.size()) {
+        std::size_t j = s.find(' ', i);
+        j = j == std::string::npos ? s.size() : s.find_first_not_of(' ', j);
+        if (j == std::string::npos) j = s.size();
+        const std::string_view word = std::string_view{s}.substr(i, j - i);
+        const int len = utf8_len(word);
+        std::size_t trail = 0;
+        while (trail < word.size() && word[word.size() - 1 - trail] == ' ') ++trail;
+        const int trimmed = len - static_cast<int>(trail);
+        if (col > 0 && col + trimmed > cols) { ++rows; col = 0; }
+        col += len;
+        while (col > cols) { ++rows; col -= cols; }
+        i = j;
+    }
+    return rows;
+}
+
 /// The chat box. The scroll region is id_of(id); the jump button id_of(id, 1).
 ///
 /// `s` must live in the model: the scroll node points at s.scroll. `width`
@@ -148,15 +190,21 @@ namespace detail {
 
     std::vector<Node> rows;
     rows.reserve(s.lines.size() + 1);
+    s.tops.assign(s.lines.size(), 0.0f);
+    float y = 0;
     for (std::size_t i = 0; i < s.lines.size(); ++i) {
-        const ChatLine& l = s.lines[i];
+        ChatLine l = s.lines[i];
+        l.selected = l.selected || s.in_selection(static_cast<int>(i));
+        s.tops[i] = y;
         const Rgb row_bg = l.selected ? L.pal.mark_bg() : L.pal.bg().fade(0.0f);
         if (l.day) {
+            y += lh;
             rows.push_back((h(text_owned("\u2500\u2500 " + l.text + " \u2500\u2500") | font(L.text_size) | monospace
                               | fg(L.pal.fg().fade(0.55f)))
                             | center | height(lh) | fill_width()).build());
         } else {
             const Split sp = split_tab(l.text);
+            y += lh * static_cast<float>(chat_rows(u, sp.right, right_w));
             std::vector<Node> cells;
             if (L.prefs.indent) {
                 const float left_w = std::max(indent - xtext_margin - stamp_w - space, 0.0f);
@@ -186,8 +234,10 @@ namespace detail {
             cells.push_back(std::move(right));
             rows.push_back((h_list(std::move(cells)) | align(Align::start) | fill_width() | min_size(0, lh)).build());
         }
-        if (static_cast<int>(i) == s.marker_after && L.prefs.show_marker)
+        if (static_cast<int>(i) == s.marker_after && L.prefs.show_marker) {
             rows.push_back(hline(L.pal[COL_MARKER]));
+            y += 1;
+        }
     }
 
     Node text_area = (v_list(std::move(rows)) | scroll(s.scroll) | fill_both() | clip).build();

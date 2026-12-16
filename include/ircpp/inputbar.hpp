@@ -55,8 +55,15 @@ struct InputState {
     bool away = false;
     std::string text;
     bool focused = true;
-    int caret = -1;
+    int caret = -1;                  ///< bytes; -1: the end
+    int sel_anchor = -1;             ///< selection from here to the caret (-1: none)
+    std::vector<std::pair<int, int>> misspelled;   ///< spell checking: byte ranges
     std::string typing;              ///< "alice is typing..."; empty: hidden
+
+    [[nodiscard]] int caret_at() const noexcept {
+        return caret < 0 ? static_cast<int>(text.size()) : std::min(caret, static_cast<int>(text.size()));
+    }
+    [[nodiscard]] bool has_selection() const noexcept { return sel_anchor >= 0 && sel_anchor != caret_at(); }
 };
 
 /// The input row and the typing line. Nick button: id_of(id_nick); input: id_of(id).
@@ -71,7 +78,9 @@ struct InputState {
         face.style().id = node_id(id_nick);
         row.push_back(std::move(face));
     }
-    row.push_back(entry(u, id, s.text, {.focused = s.focused, .input_style = true, .caret = s.caret}));
+    row.push_back(entry(u, id, s.text, {.focused = s.focused, .input_style = true, .caret = s.caret,
+                                        .sel_from = s.has_selection() ? s.sel_anchor : -1, .sel_to = s.caret_at(),
+                                        .misspelled = s.misspelled}));
     std::vector<Node> col;
     col.push_back((h_list(std::move(row), 3) | align(Align::center) | fill_width()).build());
     if (!s.typing.empty())

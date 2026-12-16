@@ -17,6 +17,7 @@
 
 #include "controls.hpp"
 
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -29,7 +30,12 @@ struct MenuEntry {
     bool on = false;          ///< check / radio state
     bool sensitive = true;
     std::vector<MenuEntry> sub;
+    /// Pango markup some menus use: <b>, <i>, <u>, <s>, <tt>, and the tab
+    /// menu's blue bold heading
+    unsigned markup = 0;
+    int swatch = -1;          ///< "Insert ... Color Code": a palette swatch
 
+    enum : unsigned { bold = 1, italic = 2, underline = 4, strike = 8, heading = 16, mono = 32 };
     static MenuEntry sep() { return {separator}; }
 };
 
@@ -45,6 +51,8 @@ struct MenuState {
     int  meters = 1;           ///< 0 off 1 graph 2 text 3 both
     bool fullscreen = false, away = false, connected = true, detached = false;
     bool mac = false;          ///< accelerators read Cmd instead of Ctrl
+    bool usermenu = false;     ///< gui_usermenu: the Usermenu menu is shown
+    bool hide_version = false; ///< irc_hide_version (the Usermenu's toggle)
 };
 
 namespace detail {
@@ -63,6 +71,14 @@ inline std::string acc(const MenuState& s, std::string_view k) {
 }
 }  // namespace detail
 
+/// The Usermenu: usermenu.conf (its defaults), then "Edit This Menu...".
+[[nodiscard]] inline std::vector<MenuEntry> user_menu(bool hide_version = false) {
+    using E = MenuEntry;
+    return {E{E::item, "Leave Channel"}, E{E::item, "Join Channel..."}, E{E::item, "Server Links"},
+            E{E::item, "Ping Server"}, E{E::check, "Hide Version", {}, hide_version},
+            E::sep(), E{E::item, "Edit This Menu\u2026"}};
+}
+
 /// The main menu, in order, with its accelerators.
 [[nodiscard]] inline std::vector<Menu> main_menu(const MenuState& s) {
     using E = MenuEntry;
@@ -70,7 +86,7 @@ inline std::string acc(const MenuState& s, std::string_view k) {
     const auto chk = [](std::string l, bool on, std::string k = {}) { return E{E::check, std::move(l), std::move(k), on}; };
     const auto rad = [](std::string l, bool on) { return E{E::radio, std::move(l), {}, on}; };
     const auto it = [](std::string l, std::string k = {}, bool sens = true) { return E{E::item, std::move(l), std::move(k), false, sens}; };
-    return {
+    std::vector<Menu> menus{
         {"_ircpp", {
             it("Network Li_st", a("Ctrl+S")),
             E::sep(),
@@ -107,7 +123,7 @@ inline std::string acc(const MenuState& s, std::string_view k) {
             E::sep(),
             chk("Marked _Away", s.away, a("Alt+A")),
         }},
-        {"_Usermenu", {it("Edit This Menu\u2026")}},
+        {"_Usermenu", user_menu(s.hide_version)},
         {"S_ettings", {
             it("_Preferences"),
             E::sep(),
@@ -132,24 +148,28 @@ inline std::string acc(const MenuState& s, std::string_view k) {
         }},
         {"_Help", {it("_Contents", "F1"), it("_About")}},
     };
+    if (!s.usermenu) menus.erase(menus.begin() + 3);
+    return menus;
 }
 
-/// The nick menu: the nick as a
-/// heading, then the actions.
-[[nodiscard]] inline std::vector<MenuEntry> nick_menu(std::string_view nick) {
+/// The nick menu (popup.conf): the nick as a submenu of what is known about
+/// them, then the actions.
+[[nodiscard]] inline std::vector<MenuEntry> nick_menu(std::string_view nick, std::string_view host = "~alice@user/alice") {
     using E = MenuEntry;
     const auto it = [](std::string l) { return E{E::item, std::move(l)}; };
+    const auto sub = [](std::string l, std::vector<E> items) { return E{E::submenu, std::move(l), {}, false, true, std::move(items)}; };
+    std::vector<E> kb{it("Kick"), it("Ban"), E::sep(), it("Ban *!*@*.host"), it("Ban *!*@domain"), it("Ban *!*user@*.host"),
+                      it("Ban *!*user@domain"), E::sep(), it("KickBan *!*@*.host"), it("KickBan *!*@domain"),
+                      it("KickBan *!*user@*.host"), it("KickBan *!*user@domain")};
     return {
-        E{E::submenu, std::string{nick}, {}, false, true, {it("User: alice!~alice@example.org"), it("Country: Unknown"),
-                                                           it("Real Name: Alice"), it("Server: irc.libera.chat"), it("Last Msg: 2 minutes ago")}},
+        sub(std::string{nick}, {it("User: " + std::string{nick} + "!" + std::string{host}), it("Account: " + std::string{nick}),
+                                it("Country: Unknown"), it("Real Name: " + std::string{nick}), it("Server: irc.libera.chat"),
+                                it("Last Msg: 2 minutes ago")}),
         E::sep(),
-        it("Open Dialog Window"), it("Send a File\u2026"), it("Offer Chat"),
-        E::sep(),
-        E{E::submenu, "Info", {}, false, true, {it("Who"), it("WhoIs"), it("DNS Lookup"), it("Trace")}},
-        E{E::submenu, "Ignore", {}, false, true, {it("Ignore User"), it("UnIgnore User")}},
-        E{E::submenu, "Operator", {}, false, true, {it("Give Ops"), it("Take Ops"), it("Give Voice"), it("Take Voice"),
-                                                    E::sep(), it("Kick"), it("Ban"), it("KickBan")}},
-        E{E::submenu, "CTCP", {}, false, true, {it("Version"), it("Ping"), it("Time")}},
+        it("_Open Dialog Window"), it("_Send a File\u2026"), it("_User Info (WhoIs)"), it("_Add to Friends List\u2026"),
+        it("_Ignore"),
+        sub("O_perator Actions", {it("Give Ops"), it("Take Ops"), E::sep(), it("Give Voice"), it("Take Voice"), E::sep(),
+                                 sub("Kick/Ban", std::move(kb))}),
     };
 }
 
@@ -213,7 +233,21 @@ struct MenuPaint {
         }
         std::vector<Node> cells;
         cells.push_back(std::move(gutter));
-        cells.push_back(Node(label_c(u, e.label, ink) | grow()));
+        Node lbl = Node(label_c(u, e.label, (e.markup & MenuEntry::heading) && !hot ? hex(0x3344cc) : ink) | grow());
+        auto& ts = lbl.style().text;
+        if (e.markup & (MenuEntry::bold | MenuEntry::heading)) { ts.set |= text_bits::weight; ts.weight = FontWeight::bold; }
+        if (e.markup & MenuEntry::italic) { ts.set |= text_bits::italic; ts.italic = true; }
+        if (e.markup & MenuEntry::underline) { ts.set |= text_bits::underline; ts.underline = true; }
+        if (e.markup & MenuEntry::strike) { ts.set |= text_bits::strike; ts.strikethrough = true; }
+        if (e.swatch >= 0) {
+            // <tt><sup>NN</sup> <span background="#rrggbb">   </span></tt>
+            char nn[4];
+            std::snprintf(nn, sizeof nn, "%02d", e.swatch);
+            lbl = (h(text_owned(std::string{nn}) | font(u.L.ui_size * 0.7f) | monospace | fg(ink) | margin(0, 0, 6, 0),
+                     box() | size(std::round(u.L.ui_size * 1.8f), std::round(u.L.ui_size * 1.1f)) | bg(u.L.pal[e.swatch]))
+                   | gap(4) | align(Align::center) | grow()).build();
+        }
+        cells.push_back(std::move(lbl));
         if (!e.accel.empty())
             cells.push_back((text_owned(e.accel) | font(u.L.ui_size) | fg(hot ? k.selected_fg.fade(0.8f) : k.dim)
                              | margin(0, 0, 0, 24)).build());

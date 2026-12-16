@@ -18,6 +18,7 @@
 #include "cmdpopup.hpp"
 #include "inputbar.hpp"
 #include "menu.hpp"
+#include "popups.hpp"
 #include "userlist.hpp"
 #include "xtext.hpp"
 
@@ -35,6 +36,7 @@ struct SessionView {
     ChatState chat;
     std::vector<User> users;
     std::vector<int> user_sel;
+    ScrollState user_scroll{};
     InputState input;
     ModeState mode_state;
     bool search_open = false;
@@ -51,12 +53,18 @@ struct MainWindowState {
     int current = 1;
     SessionView sess;
     MenuState menu;
-    int menu_open = -1, menu_hover = -1, sub_open = -1;
+    int menu_open = -1, menu_hover = -1, sub_open = -1, menu_sub_hover = -1;
     std::vector<std::string> ulist_buttons{"Op", "DeOp", "Ban", "Kick", "Sendfile", "Dialog"};
     bool tabs_overflow = false;
     std::optional<Vec2> popup_at;           ///< a right-click menu, where it was asked for
     std::vector<MenuEntry> popup;
-    int popup_hover = -1, popup_sub = -1;
+    int popup_hover = -1, popup_sub = -1, popup_sub_hover = -1, popup_sub2 = -1;
+    /// a tooltip pinned by the program (gadgets the view knows show their
+    /// own while hovered)
+    std::optional<std::pair<std::string, Vec2>> tooltip;
+    /// the link preview, while the pointer rests on an image link
+    std::optional<Vec2> preview_at;
+    PreviewImage preview{};
 };
 
 /// The window title: "nick @ network / #chan (+nt) - ircpp".
@@ -75,7 +83,16 @@ struct MainWindowState {
 
 namespace detail {
 
-[[nodiscard]] inline Node pane_handle_v(const Ui& u) { return vline(u.L.ui.borders); }
+/// A pane divider: 1px of @borders, grabbable 4px either side of it (as
+/// GtkPaned's handle extends its input area). id_of("pane", i).
+[[nodiscard]] inline Node pane_handle_v(const Ui& u, std::size_t i) {
+    const bool hot = u.hov("pane", i) || u.prs("pane", i);
+    Node hit = (box() | size(px(9), pct(100)) | absolute(-4, 0)).build();
+    hit.style().id = node_id("pane", i);
+    hit.style().cursor = CursorShape::col_resize;
+    return (z(box() | width(1) | fill_height() | bg(hot ? mix(u.L.ui.borders, u.L.ui.fg, 0.3f) : u.L.ui.borders), node(std::move(hit)))
+            | width(1) | fill_height()).build();
+}
 [[nodiscard]] inline Node pane_handle_h(const Ui& u) { return hline(u.L.ui.borders); }
 
 /// y of row `i` in a menu popup
@@ -99,19 +116,45 @@ namespace detail {
 
 }  // namespace detail
 
-/// A popup menu with its open submenu beside it, at (x, y) in the window.
+/// A popup menu with its open submenu (and that one's open submenu) beside
+/// it, at (x, y) in the window. Rows: id_of(id, i), id_of(id_sub, i),
+/// id_of(id_sub + "2", i).
 [[nodiscard]] inline std::vector<Node> menu_layers(const Ui& u, std::string_view id, std::string_view id_sub,
-                                                   const std::vector<MenuEntry>& items, Vec2 at, int hover, int sub) {
+                                                   const std::vector<MenuEntry>& items, Vec2 at, int hover, int sub,
+                                                   int sub_hover = -1, int sub2 = -1) {
     std::vector<Node> out;
     const float w = detail::menu_width(u, items);
+    // like GTK, a menu that would leave the window slides back into it (and
+    // opens upward when there is no room below)
+    const Vec2 win = u.c.size;
+    const auto fit = [&](Vec2 p, float mw, float mh, float flip_x) {
+        if (win.x > 0 && p.x + mw > win.x) p.x = flip_x >= 0 ? flip_x : std::max(win.x - mw, 0.0f);
+        if (win.y > 0 && p.y + mh > win.y) p.y = std::max(win.y - mh, 0.0f);
+        return p;
+    };
+    const auto height_of = [&](const std::vector<MenuEntry>& m) { return detail::menu_row_y(u, m, static_cast<int>(m.size())) + 1; };
+    at = fit(at, w, height_of(items), -1);
     Node m = menu_popup(u, id, items, {.hovered = hover, .open_sub = sub});
     m.style().layout.width = px(w);
     out.push_back((node(std::move(m)) | absolute(at.x, at.y)).build());
     if (sub >= 0 && sub < static_cast<int>(items.size()) && items[static_cast<std::size_t>(sub)].kind == MenuEntry::submenu) {
         const auto& sitems = items[static_cast<std::size_t>(sub)].sub;
-        Node sm = menu_popup(u, id_sub, sitems, {});
-        sm.style().layout.width = px(detail::menu_width(u, sitems));
-        out.push_back((node(std::move(sm)) | absolute(at.x + w - 2, at.y + detail::menu_row_y(u, items, sub) - 1)).build());
+        const float sw = detail::menu_width(u, sitems);
+        const Vec2 sat = fit({at.x + w - 2, at.y + detail::menu_row_y(u, items, sub) - 1}, sw, height_of(sitems),
+                             std::max(at.x - sw + 2, 0.0f));
+        Node sm = menu_popup(u, id_sub, sitems, {.hovered = sub_hover, .open_sub = sub2});
+        sm.style().layout.width = px(sw);
+        out.push_back((node(std::move(sm)) | absolute(sat.x, sat.y)).build());
+        if (sub2 >= 0 && sub2 < static_cast<int>(sitems.size()) && sitems[static_cast<std::size_t>(sub2)].kind == MenuEntry::submenu) {
+            const auto& s2 = sitems[static_cast<std::size_t>(sub2)].sub;
+            const float w2 = detail::menu_width(u, s2);
+            const bool left_side = sat.x < at.x;
+            const Vec2 at2 = fit({left_side ? sat.x - w2 + 2 : sat.x + sw - 2, sat.y + detail::menu_row_y(u, sitems, sub2) - 1},
+                                 w2, height_of(s2), std::max(sat.x - w2 + 2, 0.0f));
+            Node m2 = menu_popup(u, std::string{id_sub} + "2", s2, {});
+            m2.style().layout.width = px(w2);
+            out.push_back((node(std::move(m2)) | absolute(at2.x, at2.y)).build());
+        }
     }
     return out;
 }
@@ -149,7 +192,7 @@ namespace detail {
     for (const User& usr : sv.users) ops += usr.prefix >= Prefix::op;
     std::vector<Node> col;
     if (L.prefs.ulist_count) col.push_back(user_count(u, ops, static_cast<int>(sv.users.size())));
-    col.push_back((node(frame(u, user_list(u, "ulist", sv.users, sv.user_sel))) | grow(1, 1) | min_size(0, 0)).build());
+    col.push_back((node(frame(u, user_list(u, "ulist", sv.users, sv.user_sel, &sv.user_scroll))) | grow(1, 1) | min_size(0, 0)).build());
     col.push_back(meters(u, sv.lag, sv.throttle));
     if (L.prefs.ulist_buttons || s.menu.ulist_buttons) col.push_back(userlist_buttons(u, "ulbtn", s.ulist_buttons));
     return (v_list(std::move(col), 1) | fill_both()).build();
@@ -196,13 +239,13 @@ namespace detail {
     float chat_w = u.c.size.x;
     if (!left.empty()) {
         panes.push_back(side(std::move(left), p.pane_left));
-        panes.push_back(detail::pane_handle_v(u));
+        panes.push_back(detail::pane_handle_v(u, 0));
         chat_w -= p.pane_left + 1;
     }
     if (!right.empty()) chat_w -= std::max(p.pane_right, 80.0f) + 1;
     panes.push_back((node(chat_column(u, s, chat_w)) | grow(1, 1) | min_size(0, 0)).build());
     if (!right.empty()) {
-        panes.push_back(detail::pane_handle_v(u));
+        panes.push_back(detail::pane_handle_v(u, 1));
         panes.push_back(side(std::move(right), std::max(p.pane_right, 80.0f)));
     }
     Node body = (h_list(std::move(panes)) | grow(1, 1) | min_size(0, 0) | fill_width()).build();
@@ -223,12 +266,22 @@ namespace detail {
         float x = 0;
         for (int i = 0; i < s.menu_open; ++i) x += menubar_item_width(u, menus[static_cast<std::size_t>(i)].title);
         for (Node& n : menu_layers(u, "menu", "submenu", menus[static_cast<std::size_t>(s.menu_open)].items,
-                                   {x, menubar_height(u)}, s.menu_hover, s.sub_open))
+                                   {x, menubar_height(u)}, s.menu_hover, s.sub_open, s.menu_sub_hover))
             layers.push_back(std::move(n));
     }
     if (s.popup_at)
-        for (Node& n : menu_layers(u, "popup", "popup-sub", s.popup, *s.popup_at, s.popup_hover, s.popup_sub))
+        for (Node& n : menu_layers(u, "popup", "popup-sub", s.popup, *s.popup_at, s.popup_hover, s.popup_sub,
+                                   s.popup_sub_hover, s.popup_sub2))
             layers.push_back(std::move(n));
+    if (s.preview_at) layers.push_back(url_preview(u, s.preview, *s.preview_at));
+    // tooltips: the program's, else a hovered mode button's
+    if (s.tooltip) layers.push_back(tooltip_at(u, s.tooltip->first, s.tooltip->second));
+    else if (u.c.input != nullptr && s.menu_open < 0 && !s.popup_at)
+        for (std::size_t i = 0; i < 10; ++i)
+            if (!mode_tooltip(i).empty() && u.hov("modes", i)) {
+                layers.push_back(tooltip_at(u, mode_tooltip(i), u.c.input->cursor()));
+                break;
+            }
     return (z(std::move(layers)) | fill_both()).build();
 }
 

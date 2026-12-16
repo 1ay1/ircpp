@@ -1,10 +1,12 @@
 #pragma once
 // ircpp/all.hpp — every ircpp widget (include what you use, or this while sketching)
 
+#include "bouncer.hpp"
 #include "chanview.hpp"
 #include "cmdpopup.hpp"
 #include "controls.hpp"
 #include "dialog.hpp"
+#include "editors.hpp"
 #include "icons.hpp"
 #include "inputbar.hpp"
 #include "ircfmt.hpp"
@@ -13,7 +15,9 @@
 #include "main_window.hpp"
 #include "menu.hpp"
 #include "palette.hpp"
+#include "popups.hpp"
 #include "ui.hpp"
 #include "userlist.hpp"
+#include "utility.hpp"
 #include "windows.hpp"
 #include "xtext.hpp"

@@ -136,6 +136,7 @@ struct EntryOpts {
     int   sel_to    = -1;
     float shift     = 0;       ///< the text scrolled this far left, so the caret stays in view
     bool  caret_on  = true;    ///< the blinking caret's phase
+    int   caret_shape = 1;     ///< 0 a block over the character, 1 a bar before it, 2 a line under it
     /// where the caret goes at each byte of the value, from the text's left
     /// edge, written as the entry is laid out (so a press can be turned into
     /// a caret position); must live in the model
@@ -190,31 +191,49 @@ namespace detail {
             s0 = clampi(std::min(o.sel_from, o.sel_to));
             s1 = clampi(std::max(o.sel_from, o.sel_to));
         }
-        // cut the text wherever its look changes: the caret, the selection,
-        // a misspelled word
-        std::vector<std::size_t> cuts{0, n, at, s0, s1};
+        // cut the text wherever its look changes: the caret (and the
+        // character a block or underline caret covers), the selection, a
+        // misspelled word
+        const bool caret_shown = focus && s1 == s0;
+        std::size_t at_end = at;   // the character under the caret ends here
+        if (at < n) { at_end = at + 1; while (at_end < n && (static_cast<unsigned char>(shown[at_end]) & 0xC0) == 0x80) ++at_end; }
+        std::vector<std::size_t> cuts{0, n, at, at_end, s0, s1};
         if (!o.password)
             for (auto [a, b] : o.misspelled) { cuts.push_back(clampi(a)); cuts.push_back(clampi(b)); }
         std::sort(cuts.begin(), cuts.end());
         cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+        const float line_h = fs + 2;
         const auto run = [&](std::size_t a, std::size_t b) {
             const bool sel = a >= s0 && b <= s1 && s1 > s0;
+            const bool under_caret = caret_shown && o.caret_on && o.caret_shape != 1 && a == at && b == at_end;
             bool bad = false;
             if (!o.password)
                 for (auto [x, y] : o.misspelled) bad |= static_cast<int>(a) >= x && static_cast<int>(b) <= y;
             std::string s = shown.substr(a, b - a);
             const float w = u.advance(s, fs, is_input);
-            auto t = text_owned(std::move(s)) | font(fs) | fg(sel ? L.ui.selected_fg : ink) | rigid;
+            const bool block = under_caret && o.caret_shape == 0;
+            auto t = text_owned(std::move(s)) | font(fs) | fg(sel ? L.ui.selected_fg : block ? bgc : ink) | rigid;
             Node tn = is_input ? Node(std::move(t) | monospace) : Node(std::move(t));
             if (sel) tn.style().fill = solid_fill(focus ? L.ui.selected_bg : L.ui.fg.fade(0.25f));
+            if (block) tn.style().fill = solid_fill(ink);
+            if (under_caret && o.caret_shape == 2)
+                return (z(node(std::move(tn)), node(box() | size(w, 2) | bg(ink)) | absolute(0, line_h - 1))).build();
             if (!bad || sel) return tn;
             return (z(node(std::move(tn)), node(detail::squiggle(w, L.pal[COL_SPELL])) | absolute(0, std::round(fs * 1.2f)))).build();
         };
+        // the caret past the last character: a bar, or a block / line a character wide
+        const auto end_caret = [&] {
+            const Rgb c = o.caret_on ? ink : ink.fade(0.0f);
+            if (o.caret_shape == 1) return (box() | size(1, line_h) | bg(c)).build();
+            const float cw = std::max(u.advance("0", fs, is_input), 4.0f);
+            if (o.caret_shape == 0) return (box() | size(cw, line_h) | bg(c)).build();
+            return (v(box() | size(cw, line_h - 2), box() | size(cw, 2) | bg(c))).build();
+        };
         for (std::size_t k = 0; k + 1 < cuts.size(); ++k) {
-            if (focus && cuts[k] == at && s1 == s0) kids.push_back((box() | size(1, fs + 2) | bg(o.caret_on ? ink : ink.fade(0.0f))).build());   // the caret
+            if (caret_shown && o.caret_shape == 1 && cuts[k] == at) kids.push_back(end_caret());   // the bar
             kids.push_back(run(cuts[k], cuts[k + 1]));
         }
-        if (focus && at == n && s1 == s0) kids.push_back((box() | size(1, fs + 2) | bg(o.caret_on ? ink : ink.fade(0.0f))).build());
+        if (caret_shown && at == n) kids.push_back(end_caret());
     }
     std::vector<Node> row;
     Node line = (h_list(std::move(kids)) | align(Align::center)).build();

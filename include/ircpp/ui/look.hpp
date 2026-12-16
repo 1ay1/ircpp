@@ -62,6 +62,10 @@ struct Prefs {
     float text_size   = 13;    ///< the chat font's size (logical px)
     std::string chat_font;     ///< the chat font family ("": the platform's monospace)
     int   chat_style  = 1;     ///< 0: classic columns, 1: modern (grouped messages, avatars)
+    int   caret_shape = 0;     ///< the input box's caret: 0 block, 1 bar, 2 underline
+    bool  caret_blink = true;
+    bool  input_flush = true;  ///< the modern input: a flush bar (else a framed box with room around it)
+    int   group_gap   = 5;     ///< modern chat: minutes of quiet that start a new group
 };
 
 struct Look {

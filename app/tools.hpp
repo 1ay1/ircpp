@@ -296,6 +296,23 @@ inline void apply_prefs(Model& m) {
     p.chat_style = pref(m, "Chat", "Message layout").value_or("Modern") == "Classic" ? 0 : 1;
     m.win.menu.classic_chat = p.chat_style == 0;
     p.show_marker = pref_on(m, "Chat", "Mark where I stopped reading", true);
+    p.group_gap = std::clamp(pref_int(m, "Chat", "New group after", 5), 1, 1440);
+    // Typing
+    const std::string shape = pref(m, "Typing", "Cursor shape").value_or("Block");
+    p.caret_shape = shape == "Bar" ? 1 : shape == "Underline" ? 2 : 0;
+    p.caret_blink = pref_on(m, "Typing", "Cursor blinks", true);
+    if (!p.caret_blink) { m.blinking = false; m.win.sess.input.caret_on = true; }
+    p.input_flush = pref(m, "Typing", "Input bar").value_or("Flush") != "Framed";
+    p.input_nick = pref_on(m, "Typing", "Show my nick by the input", true);
+    if (const bool on = pref_on(m, "Typing", "Check spelling as I type", true); on != m.spell_on) {
+        m.spell_on = on;
+        m.spell_caret = -2;
+    }
+    if (const std::string lang = pref(m, "Typing", "Spelling language").value_or("Automatic"); lang != m.spell_lang) {
+        m.spell_lang = lang;
+        m.spell->set_language(lang == "Automatic" ? std::string_view{} : std::string_view{lang});
+        m.spell_caret = -2;
+    }
     m.cmd_hints = pref_on(m, "Chat", "Suggest commands as I type /", true);
     m.client.send_typing = pref_on(m, "Chat", "Let others see when I'm typing", true);
     m.client.fetch_history = pref_on(m, "Chat", "Fetch what I missed", true);

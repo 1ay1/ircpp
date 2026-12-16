@@ -78,6 +78,9 @@ struct ClientApp {
     static Cmd init(Model& m) {
         m.prefs.pane_left = 150;
         m.prefs.pane_right = 140;
+        // the platform's spell checker, and its dictionaries for Settings
+        m.spell = spell::make_native();
+        spell_languages() = m.spell->languages();
         if (g_startup.persist) {
             m.settings_file = core::config_dir() / "ircpp.conf";
             if (auto s = core::load_settings(*m.settings_file)) networks::apply_settings(m, *s);
@@ -353,6 +356,7 @@ private:
             }
         }
         sync(m.client, m.win, m.rows, m.synced);
+        check_spelling(m);
         if (m.win.current != m.shown_current) {
             reveal_current(m);
             m.shown_current = m.win.current;
@@ -370,6 +374,26 @@ private:
             return Cmd::batch(std::move(c), Cmd{SetTitle{std::move(t)}});
         }
         return c;
+    }
+
+    /// Underline the input's misspellings when its text or caret moved: the
+    /// channel's nicks, its name and your nick never count, nor the word
+    /// you are still typing.
+    static void check_spelling(Model& m) {
+        InputState& in = m.win.sess.input;
+        const int caret = in.focused ? in.caret_at() : -1;
+        if (in.text == m.spell_text && caret == m.spell_caret) return;
+        m.spell_text = in.text;
+        m.spell_caret = caret;
+        in.misspelled.clear();
+        if (!m.spell_on || in.text.empty()) return;
+        std::vector<std::string> known = m.spell_ignored;
+        if (const core::Session* s = m.client.session(m.client.focused())) {
+            known.push_back(s->name);
+            for (const core::Member& mb : s->members) known.push_back(mb.nick);
+            if (const core::Server* srv = m.client.server(s->server)) known.push_back(srv->nick);
+        }
+        in.misspelled = spell::check_line(*m.spell, in.text, known, caret);
     }
 
     static void focus(Model& m, core::SessionId id) {
@@ -558,7 +582,7 @@ private:
     }
     static void wake_caret(Model& m) {
         m.win.sess.input.caret_on = true;
-        m.blinking = true;
+        m.blinking = m.prefs.caret_blink;
         m.blink_ticks = 16;   // ~10 s, as GTK stops blinking after a while
     }
     static Cmd handle(Model& m, msg::Blink) {
@@ -675,8 +699,18 @@ private:
         return {};
     }
     static Cmd handle(Model& m, msg::InputMenu c) {
-        m.win.sess.input.focused = true;
-        nav::open_popup(m.win, input_menu(m.win.sess.input.has_selection()), c.at);
+        InputState& in = m.win.sess.input;
+        in.focused = true;
+        // a misspelled word under the click: what it might be, and keeping it
+        m.popup_word = {-1, -1};
+        m.popup_suggestions.clear();
+        std::string word;
+        if (const spell::Range* r = spell::range_at(in.misspelled, c.byte); r != nullptr && c.byte >= 0) {
+            m.popup_word = *r;
+            word = in.text.substr(static_cast<std::size_t>(r->first), static_cast<std::size_t>(r->second - r->first));
+            m.popup_suggestions = m.spell->suggest(in.text, *r);
+        }
+        nav::open_popup(m.win, input_menu(in.has_selection(), word, m.popup_suggestions), c.at);
         m.popup_for = Model::PopupFor::input;
         return {};
     }
@@ -865,6 +899,22 @@ private:
         const auto run = [&](std::string line) { return apply(m, m.client.input(here, line, now())); };
         if (m.popup_for == Model::PopupFor::input) {
             InputState& in = m.win.sess.input;
+            // spelling: a suggestion replaces the word; or keep the word
+            const auto [w0, w1] = m.popup_word;
+            const bool on_word = w0 >= 0 && w1 <= static_cast<int>(in.text.size());
+            const std::string word = on_word ? in.text.substr(static_cast<std::size_t>(w0), static_cast<std::size_t>(w1 - w0)) : std::string{};
+            if (on_word) {
+                for (const std::string& s : m.popup_suggestions)
+                    if (mnemonic_strip(s) == l) {
+                        in.text.replace(static_cast<std::size_t>(w0), static_cast<std::size_t>(w1 - w0), s);
+                        in.caret = w0 + static_cast<int>(s.size());
+                        in.sel_anchor = -1;
+                        after_edit(m);
+                        return {};
+                    }
+                if (l.starts_with("Add \"") && l.ends_with("\" to Dictionary")) { m.spell->learn(word); m.spell_caret = -2; return {}; }
+                if (l == "Ignore All") { m.spell->ignore(word); m.spell_ignored.push_back(word); m.spell_caret = -2; return {}; }
+            }
             if (l == "Cut" || l == "Copy") {
                 std::string t = edit::selected_text(in);
                 if (l == "Cut") { edit::cut_selection(in); after_edit(m); }
@@ -1561,7 +1611,7 @@ std::optional<Msg> ClientApp::on(const Model& m, const Clicked& c) {
     const int nusers = static_cast<int>(w.sess.users.size());
     if (c.button == MouseButton::right) {
         if (const int k = which(c.node, "chat-url", static_cast<int>(w.sess.chat.urls.size())); k >= 0) return msg::LinkMenu{k, g_pointer};
-        if (c.node == node_id("input")) return msg::InputMenu{g_pointer};
+        if (c.node == node_id("input")) return msg::InputMenu{g_pointer, edit::caret_from_x(w.sess.input, c.local.x)};
         if (const int i = which(c.node, "ulist", nusers); i >= 0) return msg::NickMenu{i, g_pointer};
         if (const int i = which(c.node, "tree-row", nrows); i >= 0) return msg::TabMenu{i, g_pointer};
         if (const int i = which(c.node, "tab", nrows); i >= 0) return msg::TabMenu{i, g_pointer};
@@ -1821,6 +1871,21 @@ int self_check(AppConfig cfg) {
         ok(M().win.sess.input.text == "judy: ", "Tab completes a nick at the start of the line");
         app.press_key(Key::u, Mods{.ctrl = true});
 
+        if (M().spell->available()) {
+            // spelling, with the system's checker: words, not nicks, channels, links or the word being typed
+            app.type("judy I think teh build is fine on #mayag https://exmaple.com teh");
+            const auto& bad = M().win.sess.input.misspelled;
+            ok(bad.size() == 1 && M().win.sess.input.text.substr(static_cast<std::size_t>(bad[0].first), 3) == "teh",
+               std::format("{} flags a misspelling, not the nick, channel, link or the word being typed", M().spell->name()).c_str());
+            app.send(msg::InputMenu{{100, 100}, bad.empty() ? -1 : bad[0].first + 1});
+            ok(std::ranges::contains(M().popup_suggestions, std::string{"the"}), "and suggests the word it meant");
+            app.send(msg::Dismiss{});
+            app.press_key(Key::u, Mods{.ctrl = true});
+            app.type("/join #chanel");
+            ok(M().win.sess.input.misspelled.empty(), "commands aren't checked");
+            app.press_key(Key::u, Mods{.ctrl = true});
+        }
+
         app.type("/me waves");
         app.press_key(Key::enter, Mods{});
         ok(strip_irc(M().win.sess.chat.lines.back().text).contains("waves"), "/me prints an action");
@@ -2020,7 +2085,9 @@ int self_check(AppConfig cfg) {
                                    mm.client.grab_urls, mm.notifications, mm.notify_when_focused, mm.win.menu.tree,
                                    mm.prefs.chat_style, mm.prefs.chat_font, mm.prefs.text_size, mm.client.scrollback,
                                    mm.client.highlight_words.size()) + std::format("|{}|{}|{}|{}", mm.client.send_typing, mm.client.fetch_history,
-                                                                       mm.synced.fold_meta, mm.client.quiet_meta);
+                                                                       mm.synced.fold_meta, mm.client.quiet_meta)
+                     + std::format("|{}|{}|{}|{}|{}|{}|{}", mm.prefs.caret_shape, mm.prefs.caret_blink, mm.prefs.input_flush,
+                                   mm.prefs.input_nick, mm.spell_on, mm.spell_lang, mm.prefs.group_gap);
             };
             int cat = 0, dead = 0;
             for (const auto& [group, pages] : pref_categories())
@@ -2335,7 +2402,8 @@ int main(int argc, char** argv) {
     using namespace ircpp;
     using namespace ircpp::app;
 
-    std::string png, connect, nick, join, probe_host;
+    std::string png, connect, nick, join, probe_host, shot_type;
+    std::vector<std::string> shot_prefs;
     bool demo = false, headless = false, dark = false, plain = false;
     Vec2 size = window_size("main");
     float dpi = 2.0f;
@@ -2352,8 +2420,23 @@ int main(int argc, char** argv) {
         }
         else if (a == "--plain") plain = true;
         else if (a == "--png") png = next();
+        else if (a == "--type") shot_type = next();
+        else if (a == "--pref") shot_prefs.push_back(next());
         else if (a == "--connect") connect = next();
         else if (a == "--probe") probe_host = next();
+        else if (a == "--spell") {
+            // check a line with the native checker: what it flags, what it suggests
+            const std::string text = next();
+            auto sc = spell::make_native();
+            if (i + 1 < argc && argv[i + 1][0] != '-') sc->set_language(next());
+            std::printf("%s\n", std::format("checker: {} ({} languages)", sc->name(), sc->languages().size()).c_str());
+            for (const spell::Range r : spell::check_line(*sc, text, {})) {
+                std::string s;
+                for (const std::string& g : sc->suggest(text, r)) s += (s.empty() ? "" : ", ") + g;
+                std::printf("%s\n", std::format("  {:<16} -> {}", text.substr(static_cast<std::size_t>(r.first), static_cast<std::size_t>(r.second - r.first)), s).c_str());
+            }
+            return 0;
+        }
         else if (a == "--probe-bouncer") {
             std::string addr = next(), user = next(), pass = next();
             std::string net = i + 1 < argc && argv[i + 1][0] != '-' ? next() : std::string{};
@@ -2392,6 +2475,11 @@ int main(int argc, char** argv) {
     if (!png.empty()) {
         Model m;
         (void)ClientApp::init(m);
+        // any setting, as Page/Label=value; then text typed into the input box
+        for (const std::string& p : shot_prefs)
+            if (const auto eq = p.find('='); eq != std::string::npos) m.tools.prefs.values.emplace_back(p.substr(0, eq), p.substr(eq + 1));
+        if (!shot_prefs.empty()) tools::apply_prefs(m);
+        if (!shot_type.empty()) (void)ClientApp::update(m, msg::Typed{shot_type});
         return render_png(std::move(m), size, dpi, png);
     }
 

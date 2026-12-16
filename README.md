@@ -105,14 +105,28 @@ Settings and networks are saved in
   Fold, Show or Hide), other events are quiet lines
   with a mark on the rail, days a centred label, the marker a NEW line; no
   avatars. **Classic** keeps the IRC columns
-- **Settings** (Ctrl+,): three pages of cards (Appearance, Chat, Notifications)
-  with switches, dropdowns and steppers, applied as you change them: the theme
-  (previewed live as you move through the list; Esc puts it back) and dark
-  mode, the chat font (every installed monospace family) and its size,
-  timestamps, nick colours, the sidebar or tabs, the user list and topic bar,
-  the message layout, joins/parts and nick changes, the marker line, command
-  suggestions, scrollback, link collecting, desktop notifications, extra
-  highlight words. The self-check flips every one and checks it took effect.
+- **Settings** (Ctrl+,): four pages of cards (Appearance, Chat, Typing,
+  Notifications) with switches, dropdowns and steppers, applied as you change
+  them: the theme (previewed live as you move through the list; Esc puts it
+  back) and dark mode, the chat font (every installed monospace family) and
+  its size, timestamps, nick colours, the sidebar or tabs, the user list and
+  topic bar, the message layout, how long a pause starts a new group, joins,
+  parts and modes (fold, show, hide), the marker line, command suggestions,
+  scrollback, link collecting, the cursor (block, bar or underline; blinking
+  or not), the input bar (flush or framed, with or without your nick),
+  spelling and its language, desktop notifications, extra highlight words.
+  The self-check flips every one and checks it took effect.
+- **Spelling**, with the system's own checker: on macOS NSSpellChecker (the
+  system dictionaries; "Add to Dictionary" is shared with every other app),
+  with each line's language read by NLLanguageRecognizer (a line in French is
+  checked in French; a short or unclear one in your first language); on Linux
+  Enchant 2 (Hunspell, Nuspell, Aspell ...), loaded when it's installed, in
+  your locale's language. Only real words are asked about: not commands,
+  channels, links, addresses, nicks in the channel, ACRONYMS, camelCase,
+  words with digits or underscores, nor the word you're still typing.
+  Right-click a red word for suggestions, Add to Dictionary or Ignore All.
+  `ircpp --spell "some text" [lang]` shows what it flags and suggests.
+  Windows has none yet (its ISpellChecker isn't wired up)
 - **Stay Online** (ircpp menu, or Bouncer… in Networks), one window to stay in
   your channels while ircpp is closed:
   - **Your bouncers**: each bouncer you use, how many of its networks are

@@ -514,7 +514,7 @@ namespace detail {
                 const int m0 = i > 0 ? minutes(when_of(s.lines[i - 1])) : -1, m1 = minutes(when_of(l));
                 const bool cont = i > 0 && shapes[i - 1].kind == LineShape::message && !s.lines[i - 1].day
                                   && shapes[i - 1].nick == shapes[i].nick
-                                  && !(m0 >= 0 && m1 >= 0 && (m1 - m0 > 5 || m1 < m0))   // a pause starts a new group
+                                  && !(m0 >= 0 && m1 >= 0 && (m1 - m0 > L.prefs.group_gap || m1 < m0))   // a pause starts a new group
                                   && !(marker_shown && static_cast<int>(i) - 1 == s.marker_after);
                 starts_group[i] = !cont;
                 // a reply's quote above the text, the reactions under it

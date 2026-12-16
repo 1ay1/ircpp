@@ -268,7 +268,7 @@ struct Setting {
 /// The pages, in the sidebar's order: (group, pages); one group, no title.
 [[nodiscard]] inline const std::vector<std::pair<std::string, std::vector<std::string>>>& pref_categories() {
     static const std::vector<std::pair<std::string, std::vector<std::string>>> c{
-        {"", {"Appearance", "Chat", "Notifications"}},
+        {"", {"Appearance", "Chat", "Typing", "Notifications"}},
     };
     return c;
 }
@@ -277,6 +277,7 @@ struct Setting {
 [[nodiscard]] inline std::string_view pref_icon(std::string_view page) {
     if (page == "Appearance") return "\u25d0";
     if (page == "Chat") return "#";
+    if (page == "Typing") return "\u270e";
     if (page == "Notifications") return "\u25c9";
     return "\u2022";
 }
@@ -301,16 +302,30 @@ struct Setting {
         H("Messages"), C("Message layout", "Modern", "Modern groups messages under each sender's name; Classic keeps the IRC columns"),
         C("Joins, parts and modes", "Fold", "Fold keeps each run of them to one quiet line you can open; they never light up a tab"),
         T("Mark where I stopped reading", true, "A line under the last message you saw"),
+        N("New group after", "5", "min", "Modern layout: a pause this long puts the sender's name over their next message again"),
         T("Suggest commands as I type /", true),
         T("Let others see when I'm typing", true, "On servers that support it (IRCv3 typing)"),
         H("History"), T("Fetch what I missed", true, "On joining, get the messages from while you were away (servers with chathistory)"),
         N("Scrollback", "2000", "lines", "How much of each conversation to keep"),
         T("Collect links", true, "Keep the links people post in Window \u2192 Links")};
+    if (page == "Typing") return {
+        H("Cursor"), C("Cursor shape", "Block", "The caret in the input box"), T("Cursor blinks", true),
+        H("Input box"), C("Input bar", "Flush", "Flush runs edge to edge under the chat; Framed is a box with room around it"),
+        T("Show my nick by the input", true, "Click it to change your nick"),
+        H("Spelling"), T("Check spelling as I type", true, "With the system's dictionaries; nicks, channels, links and commands are never flagged"),
+        C("Spelling language", "Automatic", "Automatic tells each line's language by itself where the system can")};
     if (page == "Notifications") return {
         H("Desktop notifications"), T("Notify me", true, "When someone mentions you or writes to you privately"),
         T("Even when ircpp is in front", false),
         H("Highlights"), E("Also highlight", "", "Words besides your nickname, separated by commas")};
     return {};
+}
+
+/// The spell checker's dictionaries, for "Spelling language" (the program
+/// fills it in when it finds its checker).
+[[nodiscard]] inline std::vector<std::string>& spell_languages() {
+    static std::vector<std::string> v;
+    return v;
 }
 
 /// The choices of a dropdown row (its first is the default). `fonts`: the
@@ -325,6 +340,13 @@ struct Setting {
     if (label == "Channels") return {"Sidebar", "Tabs"};
     if (label == "Message layout") return {"Modern", "Classic"};
     if (label == "Joins, parts and modes") return {"Fold", "Show", "Hide"};
+    if (label == "Cursor shape") return {"Block", "Bar", "Underline"};
+    if (label == "Input bar") return {"Flush", "Framed"};
+    if (label == "Spelling language") {
+        std::vector<std::string> v{"Automatic"};
+        v.insert(v.end(), spell_languages().begin(), spell_languages().end());
+        return v;
+    }
     return {};
 }
 

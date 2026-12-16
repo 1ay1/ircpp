@@ -12,6 +12,7 @@
 #include <ircpp/core/client.hpp>
 #include <ircpp/core/settings.hpp>
 #include <ircpp/net/link.hpp>
+#include <ircpp/spell/spell.hpp>
 #include <ircpp/ui.hpp>
 #include <ircpp/ui/menu_nav.hpp>
 
@@ -105,7 +106,7 @@ struct Blink      {};                               ///< the caret's blink
 struct LinkHover  { int line; };                    ///< -1: off every link
 struct OpenLink   { int k; };                       ///< ChatState::urls[k]
 struct LinkMenu   { int k; Vec2 at; };
-struct InputMenu  { Vec2 at; };
+struct InputMenu  { Vec2 at; int byte = -1; };      ///< byte: where in the text the click was
 struct FieldPress { Field field; float x; int count; bool extend; int row = -1; };   ///< a press in a dialog entry (row: a Preferences row)
 struct FieldDrag  { float x; };
 struct WindowFocus{ bool focused; };
@@ -199,6 +200,16 @@ struct Model {
 
     // the other windows
     ToolsState                 tools;
+
+    // spelling: the platform's checker (shared: screenshots copy the model)
+    std::shared_ptr<spell::Checker> spell = std::make_shared<spell::Off>();
+    bool                       spell_on = true;
+    std::string                spell_lang = "Automatic";   ///< a dictionary's code, or Automatic
+    std::vector<std::string>   spell_ignored;       ///< "Ignore All" this session
+    std::string                spell_text;          ///< the input last checked ...
+    int                        spell_caret = -2;    ///< ... and where its caret was (-2: check again)
+    spell::Range               popup_word{-1, -1};  ///< the misspelled word the input menu is about
+    std::vector<std::string>   popup_suggestions;
 };
 
 }  // namespace ircpp::app

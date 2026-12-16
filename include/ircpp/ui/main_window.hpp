@@ -203,10 +203,14 @@ namespace detail {
         Node bar = reply_bar(u, "reply", sv.reply_nick, sv.reply_quote);
         col.push_back(modern ? (v(node(std::move(bar))) | pad(6, 10, 0, 10) | fill_width() | bg(L.pal.bg())).build() : std::move(bar));
     }
-    if (modern) {
+    if (modern && L.prefs.input_flush) {
         // the input: a flush bar under the chat, a hairline between them
         col.push_back((box() | height(1) | fill_width() | bg(L.pal.fg().fade(0.1f))).build());
         col.push_back((v(node(input_row(u, "input", "nick", sv.input, width_px))) | fill_width() | bg(L.pal.bg())).build());
+    } else if (modern) {
+        // framed: a field in the chat's colour with room around it
+        col.push_back((v(node(input_row(u, "input", "nick", sv.input, width_px - 20))) | pad(L.dense(8, 6), L.dense(10, 8), L.dense(10, 7), L.dense(10, 8))
+                       | fill_width() | bg(L.pal.bg())).build());
     } else {
         col.push_back(input_row(u, "input", "nick", sv.input, width_px));
     }

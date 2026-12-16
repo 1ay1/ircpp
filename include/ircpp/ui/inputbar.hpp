@@ -93,20 +93,23 @@ struct InputState {
     const Look& L = u.L;
     std::vector<Node> row;
     float used = 0;   // what the nick button and icon take
+    const bool flush = L.modern() && L.prefs.input_flush;
     if (L.prefs.input_nick) {
         // the mode icon sits before the button (gui_input_icon), the nick in it
         if (L.prefs.input_icon && s.prefix != Prefix::none && !L.modern()) { row.push_back(ulist_icon(s.prefix)); used += 19; }
-        Node face = L.modern()
+        const Rgb face_bg = u.hov(id_nick) ? mix(L.pal.bg(), L.pal.fg(), 0.1f) : mix(L.pal.bg(), L.pal.fg(), 0.055f);
+        Node face = flush
+            ? (h(label_c(u, s.nick, s.away ? L.pal[COL_AWAY] : L.pal.fg().fade(0.85f)) | bold) | center | pad(0, 14) | bg(face_bg)).build()
+            : L.modern()
             ? (h(label_c(u, s.nick, s.away ? L.pal[COL_AWAY] : L.pal.fg().fade(0.85f)) | bold)
-               | center | pad(0, 14)
-               | bg(u.hov(id_nick) ? mix(L.pal.bg(), L.pal.fg(), 0.1f) : mix(L.pal.bg(), L.pal.fg(), 0.055f))).build()
+               | center | pad(0, 12) | height(L.skin->control_h + 6) | radius(L.r(L.skin->radius + 2)) | bg(face_bg)).build()
             : button_face(u, Node(label_c(u, s.nick, s.away ? L.pal[COL_AWAY] : L.ui.fg)), u.hov(id_nick), u.prs(id_nick),
                           {.pad_x = 4, .pad_y = 1, .min_height = 20});
         face.style().id = node_id(id_nick);
         face.style().cursor = CursorShape::arrow;
         row.push_back(std::move(face));
-        if (L.modern()) row.push_back((box() | min_size(1, 0) | bg(L.pal.fg().fade(0.1f))).build());   // `width` is the parameter here
-        used += std::ceil(u.advance(s.nick, L.ui_size, false)) + (L.modern() ? 28.0f + 1.0f : 8.0f + 3.0f);
+        if (flush) row.push_back((box() | min_size(1, 0) | bg(L.pal.fg().fade(0.1f))).build());   // `width` is the parameter here
+        used += std::ceil(u.advance(s.nick, L.ui_size, false)) + (flush ? 28.0f + 1.0f : L.modern() ? 24.0f + 8.0f : 8.0f + 3.0f);
     }
     // where every byte boundary lands, then a scroll that keeps the caret in view
     const bool mono_font = L.prefs.input_style;
@@ -137,13 +140,14 @@ struct InputState {
     } else {
         s.shift = 0;
     }
-    row.push_back(entry(u, id, s.text, {.focused = s.focused, .input_style = true, .bare = L.modern(), .caret = s.caret,
+    row.push_back(entry(u, id, s.text, {.focused = s.focused, .input_style = true, .bare = flush, .caret = s.caret,
                                         .sel_from = s.has_selection() ? s.sel_anchor : -1, .sel_to = s.caret_at(),
-                                        .shift = s.shift, .caret_on = s.caret_on, .misspelled = s.misspelled}));
+                                        .shift = s.shift, .caret_on = s.caret_on, .caret_shape = L.prefs.caret_shape,
+                                        .misspelled = s.misspelled}));
     std::vector<Node> col;
-    col.push_back((h_list(std::move(row), L.modern() ? 0.0f : 3.0f) | align(L.modern() ? Align::stretch : Align::center) | fill_width()).build());
+    col.push_back((h_list(std::move(row), flush ? 0.0f : L.modern() ? 8.0f : 3.0f) | align(flush ? Align::stretch : Align::center) | fill_width()).build());
     if (!s.typing.empty())
-        col.push_back((node(Node(dim_label(u, s.typing) | font(L.ui_size * 0.92f))) | pad(2, L.modern() ? 10.0f : 2.0f)).build());
+        col.push_back((node(Node(dim_label(u, s.typing) | font(L.ui_size * 0.92f))) | pad(2, flush ? 10.0f : 2.0f)).build());
     return (v_list(std::move(col), 1) | fill_width()).build();
 }
 

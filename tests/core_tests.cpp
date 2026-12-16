@@ -9,6 +9,7 @@
 #include <ircpp/irc/format.hpp>
 #include <ircpp/irc/isupport.hpp>
 #include <ircpp/irc/message.hpp>
+#include <ircpp/spell/spell.hpp>
 
 #include <algorithm>
 #include <cstdio>
@@ -157,6 +158,30 @@ void test_quiet_meta() {
     h.c.quiet_meta = false;
     h.line(":frank!~f@h JOIN #ircpp");
     check(h.chan("#ircpp")->activity == core::Activity::data, "loud ones do");
+}
+
+void test_spelling() {
+    section("spelling");
+    spell::WordList wl({"the", "build", "is", "fine", "on", "I", "think", "it's", "dogs"});
+    const std::vector<std::string> nicks{"judy", "ChanServ"};
+    const auto bad = [&](std::string_view t, int caret = -1) {
+        std::vector<std::string> out;
+        for (const auto [a, b] : spell::check_line(wl, t, nicks, caret)) out.emplace_back(t.substr(static_cast<std::size_t>(a), static_cast<std::size_t>(b - a)));
+        return out;
+    };
+    check(bad("I think teh build is fine") == std::vector<std::string>{"teh"}, "a misspelled word is found");
+    check(bad("judy: the build is fine on #ircpp").empty(), "nicks and channels aren't words");
+    check(bad("see https://exmaple.com/pth and foo@bar.baz") == std::vector<std::string>{"see", "and"}, "links and addresses are skipped");
+    check(bad("the TLS and CAP in GitHub and mayag2 and some_var") == std::vector<std::string>{"and", "in", "and", "and"},
+          "acronyms, camelCase, digits and underscores are skipped");
+    check(bad("/join #chanel").empty() && bad("/mode #x +o judy").empty(), "commands with arguments only aren't checked");
+    check(bad("/me thnks") == std::vector<std::string>{"thnks"} && bad("/msg judy thnks") == std::vector<std::string>{"thnks"},
+          "the text of /me and /msg is");
+    check(bad("the buil", 8).empty() && bad("the buil ", 9) == std::vector<std::string>{"buil"}, "the word being typed waits for a space");
+    check(bad("it's the dogs' build").empty(), "apostrophes stay in their words");
+    check(bad("\x02teh\x02 build") == std::vector<std::string>{"teh"}, "formatting codes split words");
+    check(bad("caf\xc3\xa9 \xe2\x9c\x93 \xf0\x9f\x98\x80") == std::vector<std::string>{"caf\xc3\xa9"}, "accents are letters, symbols and emoji aren't");
+    check(!wl.suggest("teh", {0, 3}).empty() && wl.suggest("teh", {0, 3})[0] == "the", "suggestions");
 }
 
 void test_channels() {
@@ -461,6 +486,7 @@ int main() {
     test_protocol_bits();
     test_registration();
     test_channels();
+    test_spelling();
     test_quiet_meta();
     test_messages_and_input();
     test_settings();

@@ -84,6 +84,18 @@ if(IRCPP_TLS)
 endif()
 target_compile_definitions(ircpp_net PRIVATE IRCPP_TLS=${ircpp_have_tls})
 
+# ── ircpp::spell — the platform's spell checker ─────────────────────────────────
+# macOS: NSSpellChecker (AppKit); elsewhere Enchant 2, opened at run time
+add_library(ircpp_spell STATIC src/spell/native.cpp)
+add_library(ircpp::spell ALIAS ircpp_spell)
+target_include_directories(ircpp_spell PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_compile_options(ircpp_spell PRIVATE ${ircpp_warnings})
+if(APPLE)
+  target_link_libraries(ircpp_spell PRIVATE "-framework AppKit" "-framework NaturalLanguage" objc)
+elseif(UNIX)
+  target_link_libraries(ircpp_spell PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
 # ── ircpp::ui — the widget kit (header-only, like mayag's own widgets) ────
 add_library(ircpp_ui INTERFACE)
 add_library(ircpp::ui ALIAS ircpp_ui)
@@ -96,14 +108,14 @@ target_include_directories(ircpp_ui INTERFACE "${CMAKE_CURRENT_BINARY_DIR}/gener
 
 # ── programs ─────────────────────────────────────────────────────────────
 add_executable(ircpp app/main.cpp)
-target_link_libraries(ircpp PRIVATE ircpp::core ircpp::net ircpp::ui)
+target_link_libraries(ircpp PRIVATE ircpp::core ircpp::net ircpp::spell ircpp::ui)
 
 add_executable(ircpp-gallery examples/gallery.cpp)
 target_link_libraries(ircpp-gallery PRIVATE ircpp::ui)
 
 # ── tests ────────────────────────────────────────────────────────────────
 add_executable(ircpp-core-tests tests/core_tests.cpp)
-target_link_libraries(ircpp-core-tests PRIVATE ircpp::core)
+target_link_libraries(ircpp-core-tests PRIVATE ircpp::core ircpp::spell)
 target_compile_options(ircpp-core-tests PRIVATE ${ircpp_warnings})
 
 add_executable(ircpp-tests tests/tests.cpp)

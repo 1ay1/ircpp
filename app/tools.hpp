@@ -435,7 +435,7 @@ inline void ask(Model& m, Ask a, std::string title, std::string label, std::stri
     };
     for (Tool t : m.tools.open) {
         switch (t) {
-            case Tool::about: spec(t, "About ircpp", "about", {}, {360, 330}); break;
+            case Tool::about: spec(t, "About ircpp", "about", {}, {300, 280}); break;
             case Tool::raw_log: spec(t, std::format("Raw Log ({}) - ircpp", net_name(m, m.tools.raw_server)), "raw-log"); break;
             case Tool::url_grabber: spec(t, "URL Grabber - ircpp", "url-grabber"); break;
             case Tool::mentions: spec(t, "Mentions - ircpp", "mentions"); break;
@@ -573,7 +573,10 @@ inline void ask(Model& m, Ask a, std::string title, std::string label, std::stri
         const auto btn = [&](std::string_view id, int n) { return which(node, id, n); };
         int i = -1;
         switch (t) {
-            case Tool::about: if ((i = btn("about-btn", 3)) >= 0) return h(t, on_button, i); break;
+            case Tool::about:
+                if ((i = btn("about-btn", 3)) >= 0) return h(t, on_button, i);
+                if (node == node_id("about-link")) return h(t, on_button, 3);
+                break;
             case Tool::raw_log: if ((i = btn("raw-btn", 2)) >= 0) return h(t, on_button, i); break;
             case Tool::url_grabber:
                 if ((i = list("ug-list")) >= 0) return h(t, on_row, i);
@@ -695,29 +698,56 @@ inline void ask(Model& m, Ask a, std::string title, std::string label, std::stri
     }
 }
 
+/// The scrolled lists with state of their own: scrollbar id, scrolled area id.
+struct ScrolledList { std::string_view bar, area; ScrollState* (*state)(Model&); };
+inline constexpr ScrolledList scrolled_lists[] = {
+    {"ug-list-sb", "ug-list-area", [](Model& m) { return &m.tools.url_scroll; }},
+    {"mn-list-sb", "mn-list-area", [](Model& m) { return &m.tools.mention_scroll; }},
+    {"cl-list-sb", "cl-list-area", [](Model& m) { return &m.tools.cl.scroll; }},
+    {"bl-list-sb", "bl-list-area", [](Model& m) { return &m.tools.bl_scroll; }},
+    {"te-list-sb", "te-list-area", [](Model& m) { return &m.tools.te.scroll; }},
+    {"ks-list-sb", "ks-list-area", [](Model& m) { return &m.tools.keys.scroll; }},
+    {"el-list-sb", "el-list-area", [](Model& m) { return &m.tools.el.scroll; }},
+    {"raw-sb", "raw", [](Model& m) { return &m.tools.raw_scroll; }},
+    {"pref-sb", "pref-area", [](Model& m) { return &m.tools.prefs.scroll; }},
+    {"snd-list-sb", "snd-list-area", [](Model& m) { return &m.tools.prefs.sounds.scroll; }},
+    {"nl-net-sb", "nl-net-area", [](Model& m) { return &m.netlist.scroll; }},
+    {"cmd-sb", "cmd-area", [](Model& m) { return &m.win.sess.cmd.scroll; }},
+};
+
 /// The scrolled lists' scrollbars: which list a node is a part of.
 [[nodiscard]] inline std::optional<std::pair<ScrollPart, std::uint64_t>> bar_at(const Model& m, std::uint64_t node) {
-    static constexpr std::string_view bars[] = {"ug-list-sb", "mn-list-sb", "cl-list-sb", "bl-list-sb", "te-list-sb",
-                                                "ks-list-sb", "el-list-sb", "raw-sb", "pref-sb", "nl-net-sb"};
-    if (m.tools.open.empty() && !m.netlist_open) return std::nullopt;
-    for (std::string_view b : bars)
-        if (const auto part = scroll_part(node, b)) return std::pair{*part, node_id(b)};
+    if (m.tools.open.empty() && !m.netlist_open && !m.editing) return std::nullopt;
+    for (const ScrolledList& l : scrolled_lists)
+        if (const auto part = scroll_part(node, l.bar)) return std::pair{*part, node_id(l.bar)};
+    for (const auto& [id, st] : m.scrolls)
+        if (const auto part = scroll_part(node, id + "-sb")) return std::pair{*part, node_id(id + "-sb")};
     return std::nullopt;
 }
 
+/// A list's scroll state by its scrollbar's id.
 [[nodiscard]] inline ScrollState* scroll_of(Model& m, std::uint64_t bar) {
-    ToolsState& ts = m.tools;
-    if (bar == node_id("ug-list-sb")) return &ts.url_scroll;
-    if (bar == node_id("mn-list-sb")) return &ts.mention_scroll;
-    if (bar == node_id("cl-list-sb")) return &ts.cl.scroll;
-    if (bar == node_id("bl-list-sb")) return &ts.bl_scroll;
-    if (bar == node_id("te-list-sb")) return &ts.te.scroll;
-    if (bar == node_id("ks-list-sb")) return &ts.keys.scroll;
-    if (bar == node_id("el-list-sb")) return &ts.el.scroll;
-    if (bar == node_id("raw-sb")) return &ts.raw_scroll;
-    if (bar == node_id("pref-sb")) return &ts.prefs.scroll;
-    if (bar == node_id("nl-net-sb")) return &m.netlist.scroll;
+    for (const ScrolledList& l : scrolled_lists)
+        if (bar == node_id(l.bar)) return l.state(m);
+    for (auto& [id, st] : m.scrolls)
+        if (bar == node_id(id + "-sb")) return &st;
     return nullptr;
+}
+
+/// A list's scroll state by the id of its scrolled area (where the wheel lands).
+[[nodiscard]] inline ScrollState* wheel_of(Model& m, std::uint64_t area) {
+    for (const ScrolledList& l : scrolled_lists)
+        if (area == node_id(l.area)) return l.state(m);
+    for (auto& [id, st] : m.scrolls)
+        if (area == node_id(id + "-area")) return &st;
+    return nullptr;
+}
+[[nodiscard]] inline bool is_wheel_area(const Model& m, std::uint64_t area) {
+    for (const ScrolledList& l : scrolled_lists)
+        if (area == node_id(l.area)) return true;
+    for (const auto& kv : m.scrolls)
+        if (area == node_id(kv.first + "-area")) return true;
+    return false;
 }
 
 // ── keeping them up to date ─────────────────────────────────────────────
@@ -945,6 +975,7 @@ inline void handle(Model& m, const msg::ToolHit& x, Out& o) {
         case Tool::about:
             if (x.i == 0) message(m, "Credits - ircpp", "ircpp by Ayush Bhat.\nDrawn with mayag. TLS by OpenSSL.");
             else if (x.i == 1) message(m, "License - ircpp", "ircpp is free software under the MIT License: use, copy, change and share it, keeping the copyright notice.");
+            else if (x.i == 3) o.open_urls.emplace_back(ui::website);
             else close(m, x.tool);
             break;
         case Tool::raw_log:

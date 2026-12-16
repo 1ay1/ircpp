@@ -20,6 +20,7 @@
 #include "dialog.hpp"
 #include "editors.hpp"
 #include "listview.hpp"
+#include "logo.hpp"
 #include "menu.hpp"
 
 #include <array>
@@ -38,7 +39,7 @@ namespace ircpp::ui {
     if (which == "ban-list") return {700, 300};
     if (which == "file-transfers") return {700, 280};
     if (which == "dcc-chat") return {550, 180};
-    if (which == "about") return {420, 360};
+    if (which == "about") return {340, 280};
     if (which == "friends") return {400, 250};
     if (which == "url-grabber") return {400, 256};
     if (which == "raw-log" || which == "mentions") return {640, 320};
@@ -450,7 +451,7 @@ namespace detail {
     const Look& L = u.L;
     std::vector<Node> out;
     out.push_back((h(text_owned(std::string{title}) | font(L.ui_size * 1.2f) | bold | fg(L.ui.fg)) | margin(2, 1)).build());
-    const float label_w = 260;
+    const float label_w = 230;
     const auto entry_opts = [&](const Setting& r, std::size_t i) {
         EntryOpts o{.sensitive = r.sensitive};
         if (static_cast<int>(i) != ed.row) return o;
@@ -522,7 +523,7 @@ namespace detail {
                 break;
         }
     }
-    return (v_list(std::move(out), 2) | pad(6) | fill_width()).build();
+    return (v_list(std::move(out), 2) | pad(6, 10, 6, 6) | fill_width()).build();
 }
 
 struct PrefsState {
@@ -554,11 +555,13 @@ struct PrefsState {
         }
     }
     Node cats = frame(u, (v_list(std::move(tree)) | width(170) | fill_height() | bg(L.ui.base)).build());
+    Node scrolled = (v(node(pref_page_view(u, s.page, pref_rows(s.page, s.values, mac), s.edit)) | min_size(0, 0)) | align(Align::start)
+                     | scroll(s.scroll) | grow(1, 1) | min_size(0, 0) | clip).build();
+    scrolled.style().id = node_id("pref-area");
     Node page = s.page == "Sounds"
         ? frame(u, (v(h(text<"Sounds"> | font(L.ui_size * 1.2f) | bold | fg(L.ui.fg)) | margin(8, 7, 0, 7),
                       node(sounds_page(u, s.sounds)) | grow(1, 1) | min_size(0, 0)) | fill_both() | bg(L.ui.bg)).build())
-        : frame(u, (h(v(node(pref_page_view(u, s.page, pref_rows(s.page, s.values, mac), s.edit)) | min_size(0, 0)) | align(Align::start)
-                          | scroll(s.scroll) | grow(1, 1) | min_size(0, 0) | clip,
+        : frame(u, (h(node(std::move(scrolled)),
                       node(s.scroll.scrollable_y() ? vscrollbar(u, s.scroll, L.ui.fg, L.ui.bg, "pref-sb") : Node(gap_box(0, 0))))
                     | align(Align::stretch) | fill_both() | bg(L.ui.bg)).build());
     return (v(h(node(std::move(cats)), node(std::move(page)) | grow(1, 1) | min_size(0, 0)) | gap(4) | grow(1, 1) | min_size(0, 0),
@@ -621,7 +624,7 @@ struct ChannelListState {
                     node(b(s.downloading ? "Downloading\u2026" : "_Download List", 2, s.can_download && !s.downloading)))
                   | gap(3) | width(150)).build();
     return (v(label(u, caption),
-              node(list_view(u, "cl-list", "cl-head", {{"Channel", 140}, {"Users", 60, false, true}, {"Topic", 0, true}}, ls))
+              node(list_view(u, "cl-list", "cl-head", {{"Channel", 140}, {"Users", 74, false, true}, {"Topic", 0, true}}, ls))
                   | grow(1, 1) | min_size(0, 0),
               h(node(std::move(left)), node(vline(u.L.ui.borders)), node(std::move(right))) | gap(12) | align(Align::stretch))
             | gap(12) | pad(6) | fill_both() | bg(u.L.ui.bg)).build();
@@ -688,24 +691,38 @@ struct ChannelListState {
 
 // ── About ───────────────────────────────────────────────────────────────
 
+/// Where ircpp lives.
+inline constexpr std::string_view website = "https://github.com/1ay1/ircpp";
+
+/// The About box: the logo, the name, what it is, where it lives.
+/// The link is "about-link"; the buttons are "about-btn" 0..2.
 [[nodiscard]] inline Node about(const Ui& u, std::string_view version = "0.1.0") {
     const Look& L = u.L;
-    // the logo: a blue speech bubble
-    Node logo = (z(box() | size(64, 48) | radius(14) | linear_gradient(hex(0x5acaf1), hex(0x3d8ee6)),
-                   box() | size(14, 12) | radius(0, 0, 0, 10) | bg(hex(0x3d8ee6)) | absolute(12, 42),
-                   h(text<"#"> | glyph_size(30) | bold | fg(colors::white)) | center | size(64, 48) | absolute(0, 0))
-                 | size(64, 60)).build();
-    return (v(node(std::move(logo)),
-              text<"ircpp"> | font(L.ui_size * 1.4f) | bold | fg(L.ui.fg),
-              text_owned(std::string{version}) | font(L.ui_size) | fg(L.ui.fg),
-              text<"An IRC client in C++, drawn by mayag"> | font(L.ui_size) | fg(L.ui.fg) | wrap_text | text_center,
-              text<"Website"> | font(L.ui_size) | underline | fg(L.ui.selected_bg),
-              text<"\u00a9 2026 Ayush Bhat \u00b7 MIT License">
-                  | font(L.ui_size * 0.833f) | fg(L.ui.fg) | wrap_text | text_center,
-              spacer(),
-              h(node(button(u, "about-btn", "C_redits", {.min_width = 85}, 0)), node(button(u, "about-btn", "_License", {.min_width = 85}, 1)),
-                spacer(), node(button(u, "about-btn", "_Close", {.is_default = true, .min_width = 85}, 2))) | gap(6) | pad(6) | fill_width())
-            | gap(8) | align(Align::center) | pad(5, 5, 0, 5) | fill_both() | bg(L.ui.bg)).build();
+    const Rgb dim = L.ui.fg.fade(0.62f);
+    const bool hot = u.hov("about-link");
+    const Rgb acc = L.ui.selected_bg;
+    const Rgb link_ink = L.dark ? (luma(acc) > 0.45f ? acc : shade(acc, 1.3f)) : (luma(acc) > 0.4f ? shade(acc, 0.7f) : acc);
+    // the link: the accent, underlined under the pointer (a hand over it)
+    const std::string shown{website.substr(8)};
+    Node label_ = hot ? Node(text_owned(shown) | font(L.ui_size) | fg(link_ink) | underline)
+                      : Node(text_owned(shown) | font(L.ui_size) | fg(link_ink));
+    Node link = (h(node(std::move(label_))) | pad(2, 4)).build();
+    link.style().id = node_id("about-link");
+    link.style().cursor = CursorShape::pointer;
+    Node head = (v(node(logo(64)),
+                   text<"ircpp"> | font(L.ui_size * 1.6f) | bold | fg(L.ui.fg) | margin(6, 0, 0, 0),
+                   text_owned(std::format("version {}", version)) | font(L.ui_size * 0.9f) | fg(dim),
+                   text<"An IRC client in C++, drawn with mayag."> | font(L.ui_size) | fg(L.ui.fg) | wrap_text | text_center
+                       | margin(8, 0, 0, 0),
+                   node(std::move(link)),
+                   text<"\u00a9 2026 Ayush Bhat \u00b7 MIT License"> | font(L.ui_size * 0.85f) | fg(dim) | wrap_text | text_center)
+                 | gap(2) | align(Align::center) | pad(10, 12, 10, 12) | fill_width()).build();
+    return (v(spacer(), node(std::move(head)), spacer(),
+              node(hline(L.ui.fg.fade(0.14f))),
+              h(node(button(u, "about-btn", "C_redits", {.min_width = 80}, 0)), node(button(u, "about-btn", "_License", {.min_width = 80}, 1)),
+                spacer(), node(button(u, "about-btn", "_Close", {.is_default = true, .min_width = 80}, 2)))
+                  | gap(6) | pad(8) | fill_width() | align(Align::center))
+            | fill_both() | bg(L.ui.bg)).build();
 }
 
 }  // namespace ircpp::ui

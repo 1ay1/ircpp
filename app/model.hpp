@@ -88,6 +88,8 @@ struct Hover      { nav::Area area; int i; };       ///< entered a menu bar titl
 struct Unhover    { nav::Area area; int i; };       ///< left it
 enum class Bar : std::uint8_t { chat, users, tree, list };
 struct ScrollTree { float dy; };
+struct ScrollList { std::uint64_t area; float dy; };   ///< the wheel over a tool window's list
+struct CmdPick    { int i; };                          ///< a click on the "/" command list
 struct BarPress   { Bar bar; ScrollPart part; float y; std::uint64_t list = 0; };   ///< list: a tool list's id (Bar::list)
 struct BarDrag    { Bar bar; ScrollPart part; float travel; std::uint64_t list = 0; };
 struct InputPress { float x; int count; bool extend; };
@@ -115,7 +117,8 @@ using Msg = std::variant<msg::Net, msg::Second, msg::FocusRow, msg::FoldRow, msg
                          msg::EditTab, msg::EditRow, msg::EditButton, msg::EditCheck, msg::EditClose, msg::Hover,
                          msg::Unhover, msg::BarPress, msg::BarDrag, msg::InputPress, msg::InputDrag, msg::Blink,
                          msg::LinkHover, msg::OpenLink, msg::LinkMenu, msg::InputMenu, msg::WindowFocus, msg::ScrollTree,
-                         msg::FieldPress, msg::FieldDrag, msg::OpenTool, msg::CloseTool, msg::ToolHit>;
+                         msg::FieldPress, msg::FieldDrag, msg::OpenTool, msg::CloseTool, msg::ToolHit, msg::ScrollList,
+                         msg::CmdPick>;
 
 // ── the model ───────────────────────────────────────────────────────────
 
@@ -160,6 +163,9 @@ struct Model {
     bool            window_focused = true;
     bool            notifications = true;   ///< desktop notifications for highlights and private messages
     bool            notify_when_focused = false;   ///< ... even while the window has focus
+    /// scroll positions of the lists that keep none of their own (views
+    /// make them on first use, so the model's copy is mutable)
+    mutable ui::Scrolls scrolls;
     int             shown_current = -1;     ///< the tree row last scrolled into view
 
     // what's saved: who you are, the networks

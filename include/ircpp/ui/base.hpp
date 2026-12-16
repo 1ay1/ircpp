@@ -20,6 +20,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <map>
 
 namespace ircpp::ui {
 
@@ -31,12 +32,25 @@ using irc::split_tab;
 using irc::strip_irc;
 using irc::utf8_len;
 
+/// Where lists that keep no scroll state of their own scroll, by list id.
+/// Lives in the model (a map: the layout keeps pointers into it).
+using Scrolls = std::map<std::string, ScrollState, std::less<>>;
+
 struct Ui {
     const Look& L;
     const Ctx&  c;
     Theme       theme;
+    Scrolls*    scrolls = nullptr;   ///< the model's; null: such lists show every row
 
     Ui(const Look& look, const Ctx& ctx) : L(look), c(ctx), theme(look.theme()) {}
+
+    /// The scroll state of list `id` (made on first use), or null without a model.
+    [[nodiscard]] const ScrollState* scroll_for(std::string_view id) const {
+        if (scrolls == nullptr) return nullptr;
+        auto it = scrolls->find(id);
+        if (it == scrolls->end()) it = scrolls->emplace(std::string{id}, ScrollState{}).first;
+        return &it->second;
+    }
 
     [[nodiscard]] bool hovered(std::uint64_t id) const noexcept { return c.hovered(id); }
     [[nodiscard]] bool pressed(std::uint64_t id) const noexcept { return c.pressed(id); }

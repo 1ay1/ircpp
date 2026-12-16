@@ -126,7 +126,11 @@ inline std::string acc(const MenuState& s, std::string_view k) {
                 // one radio per skin: menu_action finds the skin by its name
                 E t{E::submenu, "T_heme", {}, false, true, {}};
                 const Skin& cur = find_skin(s.theme);
-                for (const Skin& k : skins()) t.sub.push_back(rad(std::string{k.name}, &k == &cur));
+                bool schemes = false;
+                for (const Skin& k : skins()) {
+                    if (k.from_scheme && !schemes) { t.sub.push_back(E::sep()); schemes = true; }
+                    t.sub.push_back(rad(std::string{k.name}, &k == &cur));
+                }
                 t.sub.push_back(E::sep());
                 t.sub.push_back(chk("_Dark", s.dark));
                 return t;

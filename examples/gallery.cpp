@@ -35,13 +35,13 @@ struct Gallery {
     struct Act { Action a; };
     struct Quit {};
     using Msg = std::variant<Act, Quit>;
-    using Cmd = mayag::Cmd<Msg>;
+    using Cmd = mayag::Cmd<Msg, upload_image>;
 
     static Cmd init(Model& m) {
         m.scene = g_scene;
         m.dark = g_dark;
         m.s = make_scene(g_scene, g_size);
-        return {};
+        return Cmd{logo_upload()};
     }
     static Cmd update(Model& m, Act a) { apply_action(m.s, a.a); return {}; }
     static Cmd update(Model&, Quit) { return Cmd::quit(); }
@@ -118,6 +118,7 @@ int render_png(const std::string& scene, bool dark, Vec2 size, float dpi, const 
     ro.theme = t;
     ro.dpi_scale = dpi;
     ro.fonts = fonts();
+    ro.images.emplace_back(logo_texture, std::make_shared<const ImageData>(logo_pixels()));
     if (!render_to_png(root, size, out, ro)) {
         std::fprintf(stderr, "ircpp-gallery: can't write %s\n", out.c_str());
         return 1;

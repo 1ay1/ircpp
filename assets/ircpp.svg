@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- ircpp: two speech bubbles on a night-sky tile; the front one carries
+       the channel sign, the back one a C++ "++". MIT, Ayush Bhat. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2bd2ff"/>
+      <stop offset="0.5" stop-color="#5b5cf0"/>
+      <stop offset="1" stop-color="#8e3ff0"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.32"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="front" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e6e9ff"/>
+    </linearGradient>
+    <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="36" y1="58" x2="74" y2="92">
+      <stop offset="0" stop-color="#2f8cf5"/>
+      <stop offset="1" stop-color="#6a3de8"/>
+    </linearGradient>
+  </defs>
+
+  <!-- the tile -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#tile)"/>
+  <path d="M4 48 V32 A28 28 0 0 1 32 4 H96 A28 28 0 0 1 124 32 V48 C88 60 40 60 4 48 Z" fill="url(#gloss)"/>
+  <rect x="4.5" y="4.5" width="119" height="119" rx="27.5" fill="none" stroke="#ffffff" stroke-opacity="0.25"/>
+
+  <!-- the back bubble, tail to the right -->
+  <path d="M60 20 H98 A12 12 0 0 1 110 32 V54 A12 12 0 0 1 98 66 H102 L108 76 L92 66 H60 A12 12 0 0 1 48 54 V32 A12 12 0 0 1 60 20 Z"
+        fill="#ffffff" fill-opacity="0.28"/>
+  <g stroke="#ffffff" stroke-width="5" stroke-linecap="round">
+    <path d="M64 33 H78 M71 26 V40"/>
+    <path d="M86 33 H100 M93 26 V40"/>
+  </g>
+
+  <!-- the front bubble, tail to the left -->
+  <path d="M30 46 H80 A14 14 0 0 1 94 60 V88 A14 14 0 0 1 80 102 H44 L26 116 L30 102 A14 14 0 0 1 16 88 V60 A14 14 0 0 1 30 46 Z"
+        fill="url(#front)"/>
+  <g stroke="url(#ink)" stroke-width="7" stroke-linecap="round">
+    <path d="M50 58 L45 92"/>
+    <path d="M66 58 L61 92"/>
+    <path d="M38 67 H74"/>
+    <path d="M36 83 H72"/>
+  </g>
+</svg>

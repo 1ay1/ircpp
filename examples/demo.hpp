@@ -773,7 +773,7 @@ inline const std::vector<Scene>& scenes() {
         {"ban-list", {700, 300}, "Ban List"},
         {"file-transfers", {760, 280}, "Uploads and Downloads"},
         {"ignore-list", {700, 300}, "Ignore list, with its stats"},
-        {"about", {420, 380}, "About ircpp"},
+        {"about", {340, 280}, "About ircpp"},
         {"message", {420, 160}, "a message dialog"},
         {"confirm", {420, 150}, "a confirm dialog (destructive)"},
         {"main-sidetabs", {960, 600}, "tabs down the left side"},

@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/ircpp.svg" width="96" alt="ircpp logo"></p>
+
 # ircpp
 
 An IRC client in C++26, drawn on the GPU by [mayag](https://github.com/1ay1/mayag).
@@ -119,14 +121,28 @@ c.input(c.focused(), "/me waves", now);          // -> Send{"PRIVMSG #ircpp :\x0
 The default look is GTK2's Clearlooks: bevelled buttons, white check boxes with a
 dark tick, boxed notebook tabs, the tinted scrollbar with stepper arrows, etched
 separators, yellow tooltips. View → Theme switches it (and its dark scheme) at
-run time; `--theme adwaita` picks one from the command line; it's saved with the
-other settings.
+run time; `--theme ID` picks one from the command line (`--themes` lists the
+IDs); it's saved with the other settings.
+
+There are 23 of them, all with a light and a dark mode except the two that
+are dark by nature (Synthwave '84, Phosphor):
+
+- GTK2 colour schemes on the Clearlooks engine: Clearlooks, Clearlooks Olive,
+  Human, Ambiance, Bluecurve, Raleigh.
+- Adwaita, the flatter GTK3 look.
+- Editor colour schemes, which also bring their own chat colours: Solarized,
+  Gruvbox, Catppuccin, Tokyo Night, Nord, Dracula, One, Rosé Pine, Everforest,
+  Kanagawa, GitHub, Ayu, Tomorrow, Monokai, Synthwave '84, Phosphor (green
+  screen).
 
 A theme is split the way GTK2 split it. An *engine* is code that draws the
 controls (`ui/paint.hpp`: one arm per engine in each paint function); a *skin*
 is data (`ui/skin.hpp`): an engine, a light and a dark colour scheme, and a few
 metrics. A new colour scheme on an existing engine is one entry in `skins()`;
 every grey an engine uses is `shade(bg, k)`, so eight colours make a theme.
+An editor-style theme is a `Scheme` per mode, fourteen colours (backgrounds,
+text, eight hues, the accent); `chrome_of` and `palette_of` derive the window
+colours and the 42-colour chat palette from it.
 
 ## Building
 

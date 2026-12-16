@@ -130,25 +130,26 @@ struct ListState {
         row.style().id = node_id(id, r);
         return row;
     };
-    if (s.scroll == nullptr) {
+    const ScrollState* sc = s.scroll != nullptr ? s.scroll : u.scroll_for(id);
+    if (sc == nullptr) {
         for (std::size_t r = 0; r < s.rows.size(); ++r) lines.push_back(make_row(r));
         return frame(u, (v_list(std::move(lines)) | fill_both() | bg(k.base)).build());
     }
     // the scrolled window: rows under a fixed header, a classic scrollbar
     // only when there is something to scroll (policy automatic)
-    Node body = (virtual_list(*s.scroll, static_cast<int>(s.rows.size()), row_h,
+    Node body = (virtual_list(*sc, static_cast<int>(s.rows.size()), row_h,
                               [&](int r) { return make_row(static_cast<std::size_t>(r)); })
-                 | scroll(*s.scroll) | grow(1, 1) | min_size(0, 0) | clip).build();
+                 | scroll(*sc) | grow(1, 1) | min_size(0, 0) | clip).build();
     body.style().id = node_id(std::string{id} + "-area");
     std::vector<Node> area;
     area.push_back(std::move(body));
-    if (s.scroll->scrollable_y()) {
+    if (sc->scrollable_y()) {
         if (u.L.overlay_scrollbars) {
-            area.push_back(vscroll_indicator(u, *s.scroll, k.fg));
+            area.push_back(vscroll_indicator(u, *sc, k.fg));
             lines.push_back((z(std::move(area)) | grow(1, 1) | min_size(0, 0)).build());
             return frame(u, (v_list(std::move(lines)) | fill_both() | bg(k.base)).build());
         }
-        area.push_back(vscrollbar(u, *s.scroll, k.fg, k.bg, std::string{id} + "-sb"));
+        area.push_back(vscrollbar(u, *sc, k.fg, k.bg, std::string{id} + "-sb"));
     }
     lines.push_back((h_list(std::move(area)) | align(Align::stretch) | grow(1, 1) | min_size(0, 0)).build());
     return frame(u, (v_list(std::move(lines)) | fill_both() | bg(k.base)).build());

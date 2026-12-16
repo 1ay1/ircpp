@@ -1,0 +1,10 @@
+#pragma once
+// ircpp/logo_svg.hpp — generated from assets/ircpp.svg by CMake; edit that.
+
+#include <string_view>
+
+namespace ircpp::ui {
+
+inline constexpr std::string_view logo_svg = R"ircpp_svg(@IRCPP_LOGO_SVG@)ircpp_svg";
+
+}  // namespace ircpp::ui

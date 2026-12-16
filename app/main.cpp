@@ -71,7 +71,7 @@ Startup g_startup;
 struct ClientApp {
     using Model = app::Model;
     using Msg   = app::Msg;
-    using Cmd   = mayag::Cmd<Msg, set_title, write_clipboard, read_clipboard, set_fullscreen>;
+    using Cmd   = mayag::Cmd<Msg, set_title, write_clipboard, read_clipboard, set_fullscreen, upload_image>;
     using Sub   = mayag::Sub<Msg>;
 
     static Cmd init(Model& m) {
@@ -86,7 +86,7 @@ struct ClientApp {
         m.dark = m.dark || g_startup.dark;
         if (!g_startup.theme.empty()) m.theme = g_startup.theme;
         m.netlist_open = !m.skip_network_list;
-        Cmd c;
+        Cmd c{logo_upload()};
         if (g_startup.demo) {
             (void)play_demo(m.client, core::Clock::now());
             m.netlist_open = false;
@@ -119,6 +119,7 @@ struct ClientApp {
     static Node view(const Model& m) {
         const Look L = look_of(m);
         Ui u{L, ctx()};
+        u.scrolls = &m.scrolls;
         return main_window(u, m.win);
     }
 
@@ -136,6 +137,7 @@ struct ClientApp {
     static Node window_view(const Model& m, std::uint64_t id) {
         const Look L = look_of(m);
         Ui u{L, ctx()};
+        u.scrolls = &m.scrolls;
         if (std::getenv("IRCPP_TRACE") != nullptr)
             std::fprintf(stderr, "view %llu at %.0fx%.0f\n", static_cast<unsigned long long>(id), u.c.size.x, u.c.size.y);
         if (id == network_edit_window) return network_edit(u, m.netedit);
@@ -205,6 +207,8 @@ struct ClientApp {
             return msg::ScrollTree{s.delta.y};
         if (s.node == node_id("ulist-area") || which(s.node, "ulist", static_cast<int>(m.win.sess.users.size())) >= 0)
             return msg::ScrollUsers{s.delta.y};
+        // a tool window's list, the Network List, the network editor's lists
+        if (tools::is_wheel_area(m, s.node)) return msg::ScrollList{s.node, s.delta.y};
         return std::nullopt;
     }
     static std::optional<Msg> on(const Model&, const KeyEvent& k) { return msg::KeyDown{k.key, k.mods}; }
@@ -430,6 +434,22 @@ private:
     }
     static Cmd handle(Model& m, msg::ScrollTree s) {
         m.win.tree_scroll.scroll_by({0, s.dy});
+        return {};
+    }
+    static Cmd handle(Model& m, msg::ScrollList s) {
+        if (ScrollState* st = tools::wheel_of(m, s.area)) st->scroll_by({0, s.dy});
+        return {};
+    }
+    /// A click on the "/" list fills the command in, as Tab does.
+    static Cmd handle(Model& m, msg::CmdPick p) {
+        CmdPopupState& cp = m.win.sess.cmd;
+        if (p.i < 0 || p.i >= static_cast<int>(cp.items.size())) return {};
+        const std::string pick = cp.items[static_cast<std::size_t>(p.i)].name;
+        InputState& in = m.win.sess.input;
+        edit::clear(in);
+        edit::insert(in, pick + " ");
+        m.win.sess.input.focused = true;
+        after_edit(m);
         return {};
     }
     /// Scroll the tree so the current row shows (after a keyboard switch).
@@ -881,6 +901,8 @@ private:
         const CmdItem& sel = cp.items[static_cast<std::size_t>(cp.selected)];
         cp.hint = sel.name + " " + sel.middle;
         cp.details = sel.desc;
+        cp.scroll.offset.y = 0;
+        cmd_reveal(cp, look_of(m).ui_size);
     }
 
     static Cmd submit(Model& m) {
@@ -1373,6 +1395,8 @@ std::optional<Msg> ClientApp::on(const Model& m, const Clicked& c) {
     if (const int i = which(c.node, "tab", nrows); i >= 0) return msg::FocusRow{i};
     if (const int i = which(c.node, "ulist", nusers); i >= 0) return msg::PickUser{i, c.count >= 2};
     if (const int i = which(c.node, "ulbtn", static_cast<int>(w.ulist_buttons.size())); i >= 0) return msg::UserButton{i};
+    if (w.sess.cmd_open)
+        if (const int i = which(c.node, "cmd", static_cast<int>(w.sess.cmd.items.size())); i >= 0) return msg::CmdPick{i};
     if (c.node == node_id("chat", 1)) return msg::JumpBottom{};
     if (const int k = which(c.node, "chat-url", static_cast<int>(w.sess.chat.urls.size())); k >= 0) return msg::OpenLink{k};
     // the windows the menus open
@@ -1416,6 +1440,10 @@ ClientApp::Cmd ClientApp::handle(Model& m, msg::KeyDown k) {
         const int n = static_cast<int>(cp.items.size());
         if (k.key == Key::up || k.key == Key::down) {
             cp.selected = (cp.selected + (k.key == Key::down ? 1 : -1) + n) % n;
+            const CmdItem& sel = cp.items[static_cast<std::size_t>(cp.selected)];
+            cp.hint = sel.name + " " + sel.middle;
+            cp.details = sel.desc;
+            cmd_reveal(cp, look_of(m).ui_size);
             return {};
         }
         if (k.key == Key::escape) { w.sess.cmd_open = false; return {}; }
@@ -1530,6 +1558,7 @@ int render_png(Model m, Vec2 size, float dpi, const std::string& out) {
     ro.theme = t;
     ro.dpi_scale = dpi;
     ro.fonts = fonts();
+    ro.images.emplace_back(logo_texture, std::make_shared<const ImageData>(logo_pixels()));
     if (!render_to_png(root, size, out, ro)) {
         std::fprintf(stderr, "ircpp: can't write %s\n", out.c_str());
         return 1;
@@ -1772,6 +1801,12 @@ int self_check(AppConfig cfg) {
             app.send(msg::OpenTool{t});
         app.tick();
         ok(M().tools.open.size() == 10, "every other window opens");
+        // the wheel scrolls a tool window's list (Keyboard Shortcuts is long)
+        if (const auto r = app.host().child_node_rect(window_of(Tool::keys), node_id("ks-list-area"))) {
+            app.host().child_window(window_of(Tool::keys))->scroll(r->center(), {0, -240});
+            app.tick();
+            ok(M().tools.keys.scroll.offset.y > 0, "the wheel scrolls a tool window's list");
+        } else ok(false, "the Keyboard Shortcuts list is there");
         for (Tool t : std::vector<Tool>{M().tools.open}) app.send(msg::CloseTool{t});
         ok(M().tools.open.empty(), "and closes");
 
@@ -1779,6 +1814,24 @@ int self_check(AppConfig cfg) {
         const auto uc = tools::user_command(M(), "/j #ircpp-test");
         ok(uc && uc->size() == 1 && uc->front() == "/join #ircpp-test", "a user command expands (J = join &2)");
         ok(tools::auto_replace(M(), "teh cat") == "the cat", "Auto Replace swaps typed words");
+
+        // the "/" list: more than nine commands scroll with the keys and the wheel
+        app.press_key(Key::u, Mods{.ctrl = true});
+        app.type("/");
+        app.tick();
+        ok(M().win.sess.cmd_open && M().win.sess.cmd.items.size() > 9, "typing / lists the commands");
+        for (int i = 0; i < 12; ++i) app.press_key(Key::down);
+        app.tick();
+        ok(M().win.sess.cmd.scroll.offset.y > 0, "the command list follows the picked row");
+        if (const auto r = app.host().node_rect(node_id("cmd-area"))) {
+            const float before = M().win.sess.cmd.scroll.offset.y;
+            app.window().scroll(r->center(), {0, 120});
+            app.tick();
+            ok(M().win.sess.cmd.scroll.offset.y < before, "the wheel scrolls the command list");
+        } else ok(false, "the command list scrolls");
+        app.send(msg::CmdPick{0});
+        ok(M().win.sess.input.text.starts_with("/") && M().win.sess.input.text.ends_with(" "), "a click on a command fills it in");
+        app.press_key(Key::u, Mods{.ctrl = true});
         std::printf("%s\n", fails == 0 ? "PASS" : "FAIL");
         return fails;
     });
@@ -1849,6 +1902,10 @@ int main(int argc, char** argv) {
         else if (a == "--headless") headless = demo = true;
         else if (a == "--dark") dark = true;
         else if (a == "--theme") g_startup.theme = next();
+        else if (a == "--themes") {
+            for (const Skin& s : skins()) std::printf("%-18s %s\n", std::string{s.id}.c_str(), std::string{s.name}.c_str());
+            return 0;
+        }
         else if (a == "--plain") plain = true;
         else if (a == "--png") png = next();
         else if (a == "--connect") connect = next();
@@ -1860,8 +1917,9 @@ int main(int argc, char** argv) {
         else {
             std::fprintf(stderr,
                          "usage: %s [--connect host[:port] [--nick N] [--join #chan] [--plain]]\n"
-                         "       %s --demo [--png OUT [--size W H] [--dpi S]] [--dark] [--theme clearlooks|adwaita]\n"
-                         "       %s --headless\n", argv[0], argv[0], argv[0]);
+                         "       %s --demo [--png OUT [--size W H] [--dpi S]] [--dark] [--theme ID]\n"
+                         "       %s --themes       (the theme IDs)\n"
+                         "       %s --headless\n", argv[0], argv[0], argv[0], argv[0]);
             return 2;
         }
     }

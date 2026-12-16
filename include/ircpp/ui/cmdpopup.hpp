@@ -9,7 +9,8 @@
 //   usage line          the usage line, the current argument underlined
 //   details             the selected command explained, 3 lines, top rule .2
 //   key line            "Up/Down pick · Tab or Enter fill in · Esc closes"
-//   9 rows show; more scroll (the list is 9.5 rows tall)
+//   9 rows show; more scroll ("cmd-area": the wheel, and the keys keep the
+//   selected row in view with cmd_reveal)
 
 #include "controls.hpp"
 
@@ -30,7 +31,32 @@ struct CmdPopupState {
     std::string hint_arg;      ///< which part of it is underlined
     std::string details;       ///< the selected command explained
     bool show_keys = true;
+    ScrollState scroll{};      ///< the rows past the ninth; lives in the model
 };
+
+namespace detail {
+[[nodiscard]] inline float cmd_row_h(float fs) { return std::round(fs * 1.25f) + 4; }
+[[nodiscard]] inline float cmd_head_h(float fs) { return std::round(std::round(fs * 0.833f) * 1.25f) + 4; }
+/// Where row `i` starts and ends in the scrolled list.
+[[nodiscard]] inline std::pair<float, float> cmd_row_span(const CmdPopupState& s, std::size_t i, float fs) {
+    float y = 0;
+    for (std::size_t k = 0; k <= i && k < s.items.size(); ++k) {
+        if (!s.items[k].heading.empty()) y += cmd_head_h(fs);
+        if (k < i) y += cmd_row_h(fs);
+    }
+    return {y, y + cmd_row_h(fs)};
+}
+}  // namespace detail
+
+/// Scroll the list so the selected row shows (after Up / Down).
+inline void cmd_reveal(CmdPopupState& s, float fs) {
+    if (s.selected < 0 || s.scroll.viewport.y <= 0) return;
+    const auto [top, bottom] = detail::cmd_row_span(s, static_cast<std::size_t>(s.selected), fs);
+    // a heading over the row comes into view with it
+    const float head = s.items[static_cast<std::size_t>(s.selected)].heading.empty() ? 0.0f : detail::cmd_head_h(fs);
+    if (top - head < s.scroll.offset.y) s.scroll.offset.y = top - head;
+    else if (bottom > s.scroll.offset.y + s.scroll.viewport.y) s.scroll.offset.y = bottom - s.scroll.viewport.y;
+}
 
 /// Rows: id_of(id, i).
 [[nodiscard]] inline Node cmd_popup(const Ui& u, std::string_view id, const CmdPopupState& s, float width_px) {
@@ -56,12 +82,13 @@ struct CmdPopupState {
         mid_w = std::max(mid_w, std::min(u.advance(it.middle, fs, false), fs * 0.55f * 30));
     }
     const std::size_t shown = std::min<std::size_t>(s.items.size(), 9);
-    const float row_h = std::round(fs * 1.25f) + 4;
+    const float row_h = detail::cmd_row_h(fs);
     std::vector<Node> rows;
-    for (std::size_t i = 0; i < shown; ++i) {
+    for (std::size_t i = 0; i < s.items.size(); ++i) {
         const CmdItem& it = s.items[i];
         if (!it.heading.empty())
-            rows.push_back((h(text_owned(it.heading) | font(small) | bold | fg(k.fg.fade(0.7f))) | pad(3, 6, 1, 6)).build());
+            rows.push_back((h(text_owned(it.heading) | font(small) | bold | fg(k.fg.fade(0.7f))) | pad(3, 6, 1, 6)
+                            | height(detail::cmd_head_h(fs)) | fill_width()).build());
         const bool sel = static_cast<int>(i) == s.selected;
         const bool hov = u.hov(id, i);
         const Rgb ink = sel ? k.selected_fg : k.fg;
@@ -73,7 +100,14 @@ struct CmdPopupState {
         r.style().id = node_id(id, i);
         rows.push_back(std::move(r));
     }
-    col.push_back((v_list(std::move(rows)) | fill_width()).build());
+    if (s.items.size() <= shown) col.push_back((v_list(std::move(rows)) | fill_width()).build());
+    else {
+        // nine rows tall (and the headings among them); the rest scroll
+        const auto [_, nine] = detail::cmd_row_span(s, shown - 1, fs);
+        Node list = (v_list(std::move(rows)) | scroll(s.scroll) | height(nine) | fill_width() | clip).build();
+        list.style().id = node_id(std::string{id} + "-area");
+        col.push_back((z(node(std::move(list)), node(vscroll_indicator(u, s.scroll, k.fg))) | height(nine) | fill_width()).build());
+    }
     if (!s.details.empty())
         col.push_back((v(box() | height(1) | fill_width() | bg(k.fg.fade(0.2f)),
                          text_owned(s.details) | font(fs) | fg(k.fg) | wrap_text | clamp_lines(3) | pad(3, 6))

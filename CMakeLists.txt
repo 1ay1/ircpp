@@ -88,6 +88,11 @@ target_compile_definitions(ircpp_net PRIVATE IRCPP_TLS=${ircpp_have_tls})
 add_library(ircpp_ui INTERFACE)
 add_library(ircpp::ui ALIAS ircpp_ui)
 target_link_libraries(ircpp_ui INTERFACE ircpp::irc mayag::mayag)
+# the logo: assets/ircpp.svg as a string (<ircpp/logo_svg.hpp>)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/ircpp.svg")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/assets/ircpp.svg" IRCPP_LOGO_SVG)
+configure_file(assets/logo_svg.hpp.in "${CMAKE_CURRENT_BINARY_DIR}/generated/ircpp/logo_svg.hpp" @ONLY)
+target_include_directories(ircpp_ui INTERFACE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
 # ── programs ─────────────────────────────────────────────────────────────
 add_executable(ircpp app/main.cpp)

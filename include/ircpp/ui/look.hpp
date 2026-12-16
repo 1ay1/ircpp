@@ -85,7 +85,11 @@ struct Look {
     /// The look of theme `id` (skins(); unknown names get the default).
     [[nodiscard]] static Look of(std::string_view id, bool dark) {
         const Skin& s = find_skin(id);
-        return Look{dark ? s.dark : s.light, dark ? Palette::dark() : Palette::light(), {}, dark, &s};
+        const Chrome& k = dark ? s.dark : s.light;
+        const auto& own = dark ? s.pal_dark : s.pal_light;
+        // a theme that is dark in both modes (Synthwave, Phosphor) draws as dark
+        const bool looks_dark = luma(k.base) < 0.45f;
+        return Look{k, own ? *own : looks_dark ? Palette::dark() : Palette::light(), {}, looks_dark, &s};
     }
     [[nodiscard]] static Look light() { return of({}, false); }
     [[nodiscard]] static Look dark_mode() { return of({}, true); }

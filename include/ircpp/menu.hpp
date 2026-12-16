@@ -1,0 +1,230 @@
+#pragma once
+// ircpp/menu.hpp — the menu bar and its menus
+//
+//   popovermenubar > item        padding 4px 7px, square; the open one has
+//                                GTK's inset 0 -3px accent under it
+//   popover.menu > contents      @theme_base_color, 1px alpha(black, .23),
+//                                square, no shadow
+//   modelbutton                  min-height 17, padding 4px 8px 4px 30px
+//                                (a 25px row, the label at x = 30); hover /
+//                                keyboard: accent fill, accent-fg text
+//   check / radio                14px at x = 8, 1px alpha(currentColor, .45)
+//   accelerator                  right-aligned, dim
+//   separator                    1px, no margin
+//
+// Mnemonics are kept in the labels ("Network Li_st") and shown only while
+// Alt is down, as GTK4 does.
+
+#include "controls.hpp"
+
+#include <string>
+#include <vector>
+
+namespace ircpp {
+
+struct MenuEntry {
+    enum Kind { item, check, radio, separator, submenu } kind = item;
+    std::string label;
+    std::string accel;
+    bool on = false;          ///< check / radio state
+    bool sensitive = true;
+    std::vector<MenuEntry> sub;
+
+    static MenuEntry sep() { return {separator}; }
+};
+
+struct Menu {
+    std::string title;
+    std::vector<MenuEntry> items;
+};
+
+/// The state the main menu reflects.
+struct MenuState {
+    bool menubar = true, topicbar = true, userlist = true, ulist_buttons = false, mode_buttons = false;
+    bool tree = true;          ///< Channel Switcher: Tabs / Tree
+    int  meters = 1;           ///< 0 off 1 graph 2 text 3 both
+    bool fullscreen = false, away = false, connected = true, detached = false;
+    bool mac = false;          ///< accelerators read Cmd instead of Ctrl
+};
+
+namespace detail {
+inline std::string acc(const MenuState& s, std::string_view k) {
+    std::string r{k};
+    if (s.mac) {
+        for (std::string_view from : {"Ctrl+Shift+", "Ctrl+"}) {
+            if (r.starts_with(from)) {
+                r = (from.size() > 5 ? std::string{"\u21e7\u2318"} : std::string{"\u2318"}) + r.substr(from.size());
+                break;
+            }
+        }
+        if (r.starts_with("Alt+")) r = "\u2325" + r.substr(4);
+    }
+    return r;
+}
+}  // namespace detail
+
+/// The main menu, in order, with its accelerators.
+[[nodiscard]] inline std::vector<Menu> main_menu(const MenuState& s) {
+    using E = MenuEntry;
+    const auto a = [&](std::string_view k) { return detail::acc(s, k); };
+    const auto chk = [](std::string l, bool on, std::string k = {}) { return E{E::check, std::move(l), std::move(k), on}; };
+    const auto rad = [](std::string l, bool on) { return E{E::radio, std::move(l), {}, on}; };
+    const auto it = [](std::string l, std::string k = {}, bool sens = true) { return E{E::item, std::move(l), std::move(k), false, sens}; };
+    return {
+        {"_ircpp", {
+            it("Network Li_st", a("Ctrl+S")),
+            E::sep(),
+            E{E::submenu, "_New", {}, false, true, {
+                it("Server Tab", a("Ctrl+T")), it("Channel Tab"),
+                it("Server Window", a("Ctrl+N")), it("Channel Window")}},
+            E::sep(),
+            it("_Load Plugin or Script\u2026"),
+            E::sep(),
+            it(s.detached ? "_Attach" : "_Detach"),
+            it("_Close"),
+            E::sep(),
+            it("_Quit", a("Ctrl+Q")),
+        }},
+        {"_View", {
+            chk("_Menu Bar", s.menubar, "F9"),
+            chk("_Topic Bar", s.topicbar),
+            chk("_User List", s.userlist, "F7"),
+            chk("U_ser List Buttons", s.ulist_buttons),
+            chk("M_ode Buttons", s.mode_buttons),
+            E::sep(),
+            E{E::submenu, "_Channel Switcher", {}, false, true, {rad("_Tabs", !s.tree), rad("T_ree", s.tree)}},
+            E{E::submenu, "_Network Meters", {}, false, true, {
+                rad("Off", s.meters == 0), rad("Graph", s.meters == 1), rad("Text", s.meters == 2), rad("Both", s.meters == 3)}},
+            E::sep(),
+            chk("_Fullscreen", s.fullscreen, "F11"),
+        }},
+        {"_Server", {
+            it("_Disconnect", {}, s.connected),
+            it("_Reconnect"),
+            it("_Join a Channel\u2026", {}, s.connected),
+            it("Channel _List"),
+            it("_Bouncer\u2026"),
+            E::sep(),
+            chk("Marked _Away", s.away, a("Alt+A")),
+        }},
+        {"_Usermenu", {it("Edit This Menu\u2026")}},
+        {"S_ettings", {
+            it("_Preferences"),
+            E::sep(),
+            it("Auto Replace"), it("CTCP Replies"), it("Dialog Buttons"), it("Keyboard Shortcuts"),
+            it("Text Events"), it("URL Handlers"), it("User Commands"), it("User List Buttons"),
+            it("User List Popup"),
+        }},
+        {"_Window", {
+            it("_Ban List"), it("Character Chart"), it("Direct Chat"), it("File _Transfers"),
+            it("Friends List"), it("Ignore List"), it("_Mentions", a("Ctrl+Shift+I")),
+            it("_Plugins and Scripts"), it("_Raw Log"), it("_URL Grabber"),
+            E::sep(),
+            it("Reset Marker Line", a("Ctrl+M")),
+            it("Move to Marker Line", a("Ctrl+Shift+M")),
+            it("_Copy Selection", a("Ctrl+Shift+C")),
+            it("C_lear Text"),
+            it("Save Text\u2026"),
+            E{E::submenu, "Search", {}, false, true, {
+                it("Search Text\u2026", a("Ctrl+F")), it("Search Next", a("Ctrl+G")),
+                it("Search Previous", a("Ctrl+Shift+G"))}},
+            it("_Jump To\u2026", a("Ctrl+J")),
+        }},
+        {"_Help", {it("_Contents", "F1"), it("_About")}},
+    };
+}
+
+/// The nick menu: the nick as a
+/// heading, then the actions.
+[[nodiscard]] inline std::vector<MenuEntry> nick_menu(std::string_view nick) {
+    using E = MenuEntry;
+    const auto it = [](std::string l) { return E{E::item, std::move(l)}; };
+    return {
+        E{E::submenu, std::string{nick}, {}, false, true, {it("User: alice!~alice@example.org"), it("Country: Unknown"),
+                                                           it("Real Name: Alice"), it("Server: irc.libera.chat"), it("Last Msg: 2 minutes ago")}},
+        E::sep(),
+        it("Open Dialog Window"), it("Send a File\u2026"), it("Offer Chat"),
+        E::sep(),
+        E{E::submenu, "Info", {}, false, true, {it("Who"), it("WhoIs"), it("DNS Lookup"), it("Trace")}},
+        E{E::submenu, "Ignore", {}, false, true, {it("Ignore User"), it("UnIgnore User")}},
+        E{E::submenu, "Operator", {}, false, true, {it("Give Ops"), it("Take Ops"), it("Give Voice"), it("Take Voice"),
+                                                    E::sep(), it("Kick"), it("Ban"), it("KickBan")}},
+        E{E::submenu, "CTCP", {}, false, true, {it("Version"), it("Ping"), it("Time")}},
+    };
+}
+
+// ── drawing ─────────────────────────────────────────────────────────────
+
+/// Width of a menu bar title in the bar (4px 7px padding).
+[[nodiscard]] inline float menubar_item_width(const Ui& u, std::string_view title) {
+    return std::round(u.advance(mnemonic_strip(title), u.L.ui_size, false)) + 14.0f;
+}
+[[nodiscard]] inline float menubar_height(const Ui& u) { return std::round(u.L.ui_size * 1.25f) + 8.0f; }
+
+/// The menu bar. `open`: which menu is showing (-1 none). Parts: id_of(id, i).
+[[nodiscard]] inline Node menubar(const Ui& u, std::string_view id, const std::vector<Menu>& menus, int open) {
+    const Chrome& k = u.L.ui;
+    std::vector<Node> items;
+    for (std::size_t i = 0; i < menus.size(); ++i) {
+        const bool is_open = static_cast<int>(i) == open;
+        const bool hov = u.hov(id, i);
+        const float w = menubar_item_width(u, menus[i].title), hh = menubar_height(u);
+        // the underline is GTK's inset shadow: inside the item's 4px bottom padding
+        Node t = (z(h(label_c(u, menus[i].title, is_open ? k.selected_bg : k.fg)) | center | size(w, hh),
+                    box() | size(w, 3) | bg(is_open ? k.selected_bg : hov && open >= 0 ? k.borders : k.bg.fade(0.0f))
+                          | absolute(0, hh - 3))).build();
+        t.style().id = node_id(id, i);
+        t.style().cursor = CursorShape::pointer;
+        items.push_back(std::move(t));
+    }
+    return (h_list(std::move(items)) | fill_width() | bg(k.bg)).build();
+}
+
+struct MenuPaint {
+    int hovered = -1;        ///< the row under the pointer or keyboard
+    int open_sub = -1;       ///< which submenu is showing
+};
+
+[[nodiscard]] inline float menu_row_height(const Ui& u) { return std::max(17.0f, std::round(u.L.ui_size * 1.25f)) + 8.0f; }
+
+/// One popover menu. Rows: id_of(id, i). Separators take no id.
+[[nodiscard]] inline Node menu_popup(const Ui& u, std::string_view id, const std::vector<MenuEntry>& items,
+                                     MenuPaint p = {}) {
+    const Chrome& k = u.L.ui;
+    const float row_h = menu_row_height(u);
+    std::vector<Node> rows;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const MenuEntry& e = items[i];
+        if (e.kind == MenuEntry::separator) { rows.push_back(hline(k.borders)); continue; }
+        const bool hot = e.sensitive && (static_cast<int>(i) == p.hovered || u.hov(id, i) || static_cast<int>(i) == p.open_sub);
+        const Rgb ink = !e.sensitive ? k.dim : hot ? k.selected_fg : k.fg;
+        // the 30px gutter: check or radio at x = 8
+        Node gutter = gap_box(30, 1);
+        if (e.kind == MenuEntry::check || e.kind == MenuEntry::radio) {
+            const bool radio = e.kind == MenuEntry::radio;
+            Node mark = e.on ? (radio ? (box() | size(6, 6) | pill | bg(k.selected_fg)).build()
+                                      : Node(text<"\u2713"> | glyph_size(11) | bold | fg(k.selected_fg)))
+                             : gap_box(0, 0);
+            gutter = (h(node(std::move(mark)) | center | size(14, 14)
+                          | bg(e.on ? k.selected_bg : k.base)
+                          | border(1, e.on ? (hot ? k.selected_fg.fade(0.6f) : k.selected_bg) : ink.fade(0.45f))
+                          | radius(radio ? 7.0f : 3.0f))
+                      | pad(0, 8, 0, 8) | width(30)).build();
+        }
+        std::vector<Node> cells;
+        cells.push_back(std::move(gutter));
+        cells.push_back(Node(label_c(u, e.label, ink) | grow()));
+        if (!e.accel.empty())
+            cells.push_back((text_owned(e.accel) | font(u.L.ui_size) | fg(hot ? k.selected_fg.fade(0.8f) : k.dim)
+                             | margin(0, 0, 0, 24)).build());
+        if (e.kind == MenuEntry::submenu) cells.push_back((node(arrow_icon('r', ink, 14)) | margin(0, 0, 0, 16)).build());
+        Node row = (h_list(std::move(cells)) | align(Align::center) | pad(0, 8, 0, 0) | height(row_h) | fill_width()
+                    | bg(hot ? k.selected_bg : k.base.fade(0.0f))).build();
+        if (e.sensitive) row.style().id = node_id(id, i);
+        rows.push_back(std::move(row));
+    }
+    // popover.menu { box-shadow: none }: just the 1px edge
+    return (v_list(std::move(rows)) | min_size(160, 0) | bg(k.base) | border(1, colors::black.fade(0.23f))).build();
+}
+
+}  // namespace ircpp

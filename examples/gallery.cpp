@@ -1,0 +1,187 @@
+// gallery.cpp — every ircpp widget, in the classic HexChat look
+//
+//   ircpp-gallery                         a live window (click around)
+//   ircpp-gallery --png out.png --scene main [--dark] [--size W H] [--dpi 2]
+//   ircpp-gallery --all DIR               every scene, light and dark, to DIR
+//   ircpp-gallery --headless              scripted self-check (CI)
+
+#include "demo.hpp"
+#include <ircpp/all.hpp>
+
+#include <mayag/backend/tiled.hpp>
+
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <string>
+
+using namespace ircpp;
+using namespace demo_state;
+
+namespace {
+std::string g_scene = "main";   // what --scene asked for, for the live window
+bool g_dark = false;
+Vec2 g_size{960, 600};
+}  // namespace
+
+struct Gallery {
+    struct Model {
+        std::string scene = "main";
+        bool dark = false;
+        State s = make();
+    };
+    struct Act { Action a; };
+    struct Quit {};
+    using Msg = std::variant<Act, Quit>;
+    using Cmd = mayag::Cmd<Msg>;
+
+    static Cmd init(Model& m) {
+        m.scene = g_scene;
+        m.dark = g_dark;
+        m.s = make_scene(g_scene, g_size);
+        return {};
+    }
+    static Cmd update(Model& m, Act a) { apply_action(m.s, a.a); return {}; }
+    static Cmd update(Model&, Quit) { return Cmd::quit(); }
+
+    static Theme theme(const Model& m) { return look_of(m).theme(); }
+    static Look look_of(const Model& m) {
+        Look L = m.dark ? Look::dark_mode() : Look::light();
+        L.prefs = m.s.prefs;
+        return L;
+    }
+
+    static Node view(const Model& m) {
+        const Look L = look_of(m);
+        Ui u{L, ctx()};
+        return scene_view(u, m.s, m.scene);
+    }
+
+    static std::optional<Msg> on(const Model& m, const Clicked& c) {
+        if (auto r = route_click(m.s, c)) return Act{*r};
+        return std::nullopt;
+    }
+    static std::optional<Msg> on(const Model& m, const Scrolled& s) {
+        if (auto r = route_scroll(m.s, s)) return Act{*r};
+        return std::nullopt;
+    }
+    static std::optional<Msg> on(const Model& m, const KeyEvent& k) {
+        if (k.key == Key::escape && m.s.win.menu_open < 0) return Quit{};
+        if (auto r = route_key(m.s, k)) return Act{*r};
+        return std::nullopt;
+    }
+    static std::optional<Msg> on(const Model& m, const TextEvent& t) {
+        if (auto r = route_text(m.s, t)) return Act{*r};
+        return std::nullopt;
+    }
+    static std::optional<Msg> on(const Model&, const CloseRequest&) { return Quit{}; }
+};
+
+namespace {
+
+std::shared_ptr<typo::FontStack> fonts() {
+    static auto f = [] {
+        auto s = typo::system::default_stack(typo::FontConfig{.mode = typo::RenderMode::hybrid, .atlas_size = 1024});
+        // the chat font: the platform's monospace (Menlo on macOS), as gui_text_font
+        (void)typo::system::attach_family(*s, FontFamily::mono);
+        return s;
+    }();
+    return f;
+}
+
+int render_png(const std::string& scene, bool dark, Vec2 size, float dpi, const std::string& out) {
+    Gallery::Model m;
+    m.scene = scene;
+    m.dark = dark;
+    m.s = make_scene(scene, size);
+    const Theme t = Gallery::theme(m);
+    Ctx c{size, dpi, 0.0, t, nullptr};
+    typo::StackMeasurer sm{*fonts()};
+    c.text_measurer = &sm;
+    Node root = settled_view<Gallery>(m, c, size, sm);
+    RenderOptions ro;
+    ro.background = t.background;
+    ro.theme = t;
+    ro.dpi_scale = dpi;
+    ro.fonts = fonts();
+    if (!render_to_png(root, size, out, ro)) {
+        std::fprintf(stderr, "ircpp-gallery: can't write %s\n", out.c_str());
+        return 1;
+    }
+    std::printf("%s  %s  %gx%g\n", out.c_str(), scene.c_str(), size.x, size.y);
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::string png, all_dir, scene = "main";
+    bool dark = false, headless = false;
+    Vec2 size{0, 0};
+    float dpi = 2.0f;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view a = argv[i];
+        if (a == "--png" && i + 1 < argc) png = argv[++i];
+        else if (a == "--all" && i + 1 < argc) all_dir = argv[++i];
+        else if (a == "--scene" && i + 1 < argc) scene = argv[++i];
+        else if (a == "--dark") dark = true;
+        else if (a == "--headless") headless = true;
+        else if (a == "--dpi" && i + 1 < argc) dpi = std::strtof(argv[++i], nullptr);
+        else if (a == "--size" && i + 2 < argc) {
+            size.x = std::strtof(argv[++i], nullptr);
+            size.y = std::strtof(argv[++i], nullptr);
+        } else if (a == "--list") {
+            for (const auto& s : scenes()) std::printf("%-14s %gx%g  %s\n", s.name, s.size.x, s.size.y, s.what);
+            return 0;
+        } else {
+            std::fprintf(stderr, "usage: %s [--png OUT --scene NAME [--dark] [--size W H] [--dpi S]] [--all DIR] [--list] [--headless]\n", argv[0]);
+            return 2;
+        }
+    }
+    const auto size_of = [&](const std::string& name) {
+        if (size.x > 0) return size;
+        for (const auto& s : scenes()) if (name == s.name) return s.size;
+        return Vec2{900, 600};
+    };
+    if (!all_dir.empty()) {
+        std::filesystem::create_directories(all_dir);
+        int rc = 0;
+        for (const auto& s : scenes())
+            for (bool d : {false, true})
+                rc |= render_png(s.name, d, size_of(s.name), dpi,
+                                 all_dir + "/" + s.name + (d ? "-dark" : "") + ".png");
+        return rc;
+    }
+    if (!png.empty()) return render_png(scene, dark, size_of(scene), dpi, png);
+
+    AppConfig cfg;
+    cfg.title = "ircpp";
+    cfg.size = size_of(scene);
+    cfg.fonts = fonts();
+    g_scene = scene;
+    g_dark = dark;
+    g_size = cfg.size;
+    if (headless) {
+        return run_headless<Gallery>(std::move(cfg), [](auto& app) {
+            for (int i = 0; i < 3; ++i) app.tick();
+            int fails = 0;
+            const auto ok = [&](bool c, const char* what) {
+                std::printf("  %s  %s\n", c ? "ok  " : "FAIL", what);
+                if (!c) ++fails;
+            };
+            ok(app.window().frames_presented() >= 1, "the main window rendered");
+            app.click(node_id("tree-row", 3));
+            app.tick();
+            ok(app.model().s.win.current == 3, "clicking a tree row selects that channel");
+            app.click(node_id("menubar", 1));
+            app.tick();
+            ok(app.model().s.win.menu_open == 1, "clicking View opens its menu");
+            app.press_key(Key::escape, Mods{});
+            app.tick();
+            ok(app.model().s.win.menu_open < 0, "Escape closes the menu");
+            std::printf("%s\n", fails == 0 ? "PASS" : "FAIL");
+            return fails;
+        });
+    }
+    return mayag::run<Gallery>(std::move(cfg));
+}

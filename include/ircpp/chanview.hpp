@@ -1,0 +1,190 @@
+#pragma once
+// ircpp/chanview.hpp — the channel switcher: tree (the default) or tabs
+//
+// Tree: servers as parents, their channels and dialogs as
+// children, in the text-box font and colours (gui_ulist_style). Rows are
+// padded 4px 4px 3px 4px (2/1 with gui_compact); the expander indents 17px a
+// level, 16px wide; tree icons before the name (gui_tab_icons). The
+// selected row is COL_MARK_FG on COL_MARK_BG.
+//
+// Tabs: GtkToggleButtons padding 1px
+// 4px, square; the current one pressed in (inset 1px 1px 0 black .45).
+// Grouped per server with a 1px separator after each group; scroll arrows
+// and a close button at the end of the strip.
+//
+// Both colour a name by what happened there: COL_NEW_DATA (joins, parts),
+// COL_NEW_MSG (messages), COL_HILIGHT (your nick); "#chan (3)" / "(3, 1!)"
+// unread counts with gui_tab_unread.
+
+#include "controls.hpp"
+
+#include <string>
+#include <vector>
+
+namespace ircpp {
+
+enum class ChanKind { server, channel, dialog, util };
+enum class Activity { none = 0, data = 1, message = 2, highlight = 3 };
+
+struct ChanItem {
+    std::string name;
+    ChanKind kind = ChanKind::channel;
+    int parent = -1;           ///< the server row a channel hangs under; -1 for servers
+    Activity activity = Activity::none;
+    int unread = 0, mentions = 0;
+    bool collapsed = false;    ///< servers: children hidden
+};
+
+/// What a tab / tree row says: the name, shortened to gui_tab_trunc letters
+/// plus "..", then the unread count (never shortened).
+[[nodiscard]] inline std::string chan_label(const Look& L, const ChanItem& c) {
+    std::string name = c.name;
+    if (L.prefs.tab_trunc > 0 && utf8_len(name) > L.prefs.tab_trunc) {
+        std::size_t cut = 0;
+        int n = 0;
+        for (; cut < name.size(); ++cut) {
+            if ((static_cast<unsigned char>(name[cut]) & 0xC0) != 0x80 && n++ == L.prefs.tab_trunc) break;
+        }
+        name = name.substr(0, cut) + "..";
+    }
+    if (L.prefs.tab_unread && c.unread > 0) {
+        name += " (" + std::to_string(c.unread);
+        if (c.mentions > 0) name += ", " + std::to_string(c.mentions) + "!";
+        name += ")";
+    }
+    return name;
+}
+
+[[nodiscard]] inline Rgb activity_color(const Look& L, Activity a, Rgb plain) {
+    switch (a) {
+        case Activity::data:      return L.pal[COL_NEW_DATA];
+        case Activity::message:   return L.pal[COL_NEW_MSG];
+        case Activity::highlight: return L.pal[COL_HILIGHT];
+        case Activity::none:      break;
+    }
+    return plain;
+}
+
+[[nodiscard]] inline TreeIcon icon_of(ChanKind k) {
+    switch (k) {
+        case ChanKind::server:  return TreeIcon::server;
+        case ChanKind::channel: return TreeIcon::channel;
+        case ChanKind::dialog:  return TreeIcon::dialog;
+        case ChanKind::util:    return TreeIcon::util;
+    }
+    return TreeIcon::channel;
+}
+
+/// The rows a tree shows (collapsed servers hide their children).
+[[nodiscard]] inline std::vector<int> visible_tree_rows(const std::vector<ChanItem>& items) {
+    std::vector<int> out;
+    for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+        const ChanItem& c = items[static_cast<std::size_t>(i)];
+        if (c.parent >= 0 && items[static_cast<std::size_t>(c.parent)].collapsed) continue;
+        out.push_back(i);
+    }
+    return out;
+}
+
+/// The channel tree. Rows: id_of(id, item index); expanders: id_of(id_exp, item index).
+[[nodiscard]] inline Node chan_tree(const Ui& u, std::string_view id, std::string_view id_exp,
+                                    const std::vector<ChanItem>& items, int current) {
+    const Look& L = u.L;
+    const float row_h = u.list_row();
+    const float top = L.prefs.compact ? 2.0f : 4.0f, bottom = L.prefs.compact ? 1.0f : 3.0f;
+    std::vector<Node> rows;
+    for (int i : visible_tree_rows(items)) {
+        const ChanItem& c = items[static_cast<std::size_t>(i)];
+        const bool sel = i == current;
+        const bool hov = u.hov(id, static_cast<std::size_t>(i));
+        const Rgb plain = sel ? L.list_sel_fg() : L.list_fg();
+        // a collapsed server shows its busiest child's colour
+        Activity act = c.activity;
+        if (c.kind == ChanKind::server && c.collapsed)
+            for (const ChanItem& ch : items)
+                if (&ch != &c && ch.parent >= 0 && &items[static_cast<std::size_t>(ch.parent)] == &c)
+                    act = std::max(act, ch.activity);
+        const Rgb ink = sel ? plain : activity_color(L, act, plain);
+
+        std::vector<Node> cells;
+        const bool child = c.parent >= 0;
+        if (child) cells.push_back(gap_box(17, 1));
+        if (c.kind == ChanKind::server) {
+            Node ex = arrow_icon(c.collapsed ? 'r' : 'd', ink.fade(0.8f), 16);
+            ex.style().id = node_id(id_exp, static_cast<std::size_t>(i));
+            cells.push_back(std::move(ex));
+        } else {
+            cells.push_back(gap_box(16, 1));
+        }
+        if (L.prefs.tab_icons) cells.push_back((node(tree_icon(icon_of(c.kind), L.dark)) | margin(0, 4, 0, 2)).build());
+        cells.push_back((text_owned(chan_label(L, c)) | font(L.list_font()) | monospace | fg(ink) | clip_text | grow(1, 1)).build());
+        auto row = h_list(std::move(cells)) | align(Align::center) | pad(top, 4, bottom, 2) | height(row_h) | clip
+                 | fill_width() | bg(sel ? L.list_sel_bg() : hov ? L.list_fg().fade(0.06f) : L.list_bg().fade(0.0f));
+        Node r = Node(std::move(row));
+        r.style().id = node_id(id, static_cast<std::size_t>(i));
+        rows.push_back(std::move(r));
+    }
+    return (v_list(std::move(rows)) | fill_both() | bg(L.list_bg())).build();
+}
+
+/// One tab: a toggle button.
+[[nodiscard]] inline Node chan_tab(const Ui& u, std::string_view id, std::size_t i, const ChanItem& c, bool current) {
+    const Look& L = u.L;
+    const bool hov = u.hov(id, i);
+    const Rgb ink = activity_color(L, c.activity, L.ui.fg);
+    const float fs = L.prefs.tab_small == 1 ? L.ui_size * 0.833f : L.prefs.tab_small > 1 ? L.ui_size * 0.694f : L.ui_size;
+    const std::string name = chan_label(L, c);
+    ButtonOpts o{.checked = current, .pad_x = 4, .pad_y = 1, .min_height = 0};
+    Node t = button_face(u, Node(text_owned(name) | font(fs) | fg(current ? L.ui.fg : ink)), hov, current, o);
+    t.style().id = node_id(id, i);
+    t.style().cursor = CursorShape::pointer;
+    return t;
+}
+
+struct TabStripOpts {
+    bool vertical = false;     ///< tabs on the left/right (gui_tab_pos 1-4)
+    bool overflow = false;     ///< show the scroll arrows
+};
+
+/// The tab strip: per-server groups, separators, the arrows and close.
+/// Tabs: id_of(id, item index); arrows: id_of(id_ctl, 0/1); close: id_of(id_ctl, 2).
+[[nodiscard]] inline Node chan_tabs(const Ui& u, std::string_view id, std::string_view id_ctl,
+                                    const std::vector<ChanItem>& items, int current, TabStripOpts o = {}) {
+    const Chrome& k = u.L.ui;
+    const Axis ax = o.vertical ? Axis::vertical : Axis::horizontal;
+    std::vector<Node> groups;
+    std::vector<Node> group;
+    const auto close_group = [&] {
+        if (group.empty()) return;
+        groups.push_back(list(ax, std::move(group)).build());
+        group.clear();
+        // the separator packed after each family: 1px with 4px padding
+        groups.push_back(o.vertical ? (node(hline(k.borders)) | margin(4, 0)).build()
+                                    : (box() | size(1, 20) | bg(k.borders) | margin(0, 4)).build());
+    };
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        if (items[i].kind == ChanKind::server && !group.empty()) close_group();
+        group.push_back(chan_tab(u, id, i, items[i], static_cast<int>(i) == current));
+    }
+    close_group();
+
+    std::vector<Node> ctl;
+    const auto flat = [&](Node icon, std::size_t which) {
+        ButtonOpts bo{.flat = true, .pad_x = 2, .pad_y = 1, .min_height = 16};
+        Node b = button_face(u, std::move(icon), u.hov(id_ctl, which), u.prs(id_ctl, which), bo);
+        b.style().id = node_id(id_ctl, which);
+        return b;
+    };
+    if (o.overflow) {
+        ctl.push_back(flat(arrow_icon(o.vertical ? 'u' : 'l', k.fg, 16), 0));
+        ctl.push_back(flat(arrow_icon(o.vertical ? 'd' : 'r', k.fg, 16), 1));
+    }
+    ctl.push_back(flat(close_icon(k.fg, 16), 2));
+
+    std::vector<Node> strip;
+    strip.push_back((list(ax, std::move(groups), 0) | grow() | clip).build());
+    strip.push_back((h_list(std::move(ctl)) | align(Align::center)).build());
+    return (list(ax, std::move(strip), 0) | align(o.vertical ? Align::stretch : Align::center) | fill_width()).build();
+}
+
+}  // namespace ircpp

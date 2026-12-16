@@ -1,0 +1,101 @@
+#pragma once
+// ircpp/userlist.hpp — the right-hand column
+//
+//   "3 ops, 42 total"   a frame, label padding 1px 2px
+//   the user list       rows: a 14px prefix icon and the nick in
+//                       the text font; nick colours as in the chat
+//                       (gui_ulist_color), COL_AWAY for away users; the host
+//                       in a second column with gui_ulist_show_hosts
+//   meters              lag / throttle: 4px bars (graph) or framed labels (text)
+//   buttons             user list buttons, a 2-column grid (gui_ulist_buttons)
+
+#include "controls.hpp"
+
+#include <string>
+#include <vector>
+
+namespace ircpp {
+
+struct User {
+    std::string nick;
+    Prefix prefix = Prefix::none;
+    bool away = false;
+    std::string host;
+};
+
+/// gui_ulist_sort 0: ops first (by prefix rank), then A-Z, case-insensitive.
+[[nodiscard]] inline bool user_before(const User& a, const User& b) {
+    if (a.prefix != b.prefix) return static_cast<int>(a.prefix) > static_cast<int>(b.prefix);
+    const auto lower = [](std::string s) { for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c))); return s; };
+    return lower(a.nick) < lower(b.nick);
+}
+
+/// The "%d ops, %d total" box above the list.
+[[nodiscard]] inline Node user_count(const Ui& u, int ops, int total) {
+    return frame(u, (h(text_owned(std::to_string(ops) + " ops, " + std::to_string(total) + " total")
+                       | font(u.L.ui_size) | fg(u.L.ui.fg)) | pad(1, 2) | center | fill_width()).build());
+}
+
+/// The user list. Rows: id_of(id, i); `selected` marks rows by index.
+[[nodiscard]] inline Node user_list(const Ui& u, std::string_view id, const std::vector<User>& users,
+                                    const std::vector<int>& selected = {}) {
+    const Look& L = u.L;
+    const float row_h = u.list_row();
+    const float top = L.prefs.compact ? 2.0f : 4.0f, bottom = L.prefs.compact ? 1.0f : 3.0f;
+    std::vector<Node> rows;
+    rows.reserve(users.size());
+    for (std::size_t i = 0; i < users.size(); ++i) {
+        const User& usr = users[i];
+        const bool sel = std::find(selected.begin(), selected.end(), static_cast<int>(i)) != selected.end();
+        const bool hov = u.hov(id, i);
+        Rgb ink = L.list_fg();
+        if (usr.away) ink = L.pal[COL_AWAY];
+        else if (L.prefs.ulist_color) ink = L.pal[nick_color_index(usr.nick)];
+        if (sel) ink = L.list_sel_fg();
+        std::vector<Node> cells;
+        std::string nick = usr.nick;
+        // the icon column, then the nick column (each cell padded 4px a side)
+        if (L.prefs.ulist_icons) cells.push_back((node(ulist_icon(usr.prefix)) | margin(0, 12, 0, 2)).build());
+        else if (usr.prefix != Prefix::none) nick = std::string(1, prefix_char(usr.prefix)) + nick;
+        cells.push_back((text_owned(nick) | font(L.list_font()) | monospace | fg(ink) | clip_text | grow(1, 1)).build());
+        if (L.prefs.ulist_hosts && !usr.host.empty())
+            cells.push_back((text_owned(usr.host) | font(L.list_font()) | monospace | fg(sel ? ink : L.list_fg().fade(0.7f))
+                             | margin(0, 0, 0, 8)).build());
+        Node r = (h_list(std::move(cells)) | align(Align::center) | pad(top, 4, bottom, 4) | height(row_h) | fill_width()
+                  | bg(sel ? L.list_sel_bg() : hov ? L.list_fg().fade(0.06f) : L.list_bg().fade(0.0f))).build();
+        r.style().id = node_id(id, i);
+        rows.push_back(std::move(r));
+    }
+    return (v_list(std::move(rows)) | fill_width() | bg(L.list_bg()) | clip).build();
+}
+
+/// The network meters under the list.
+[[nodiscard]] inline Node meters(const Ui& u, float lag, float throttle, std::string_view lag_text = "Lag",
+                                 std::string_view throttle_text = "Throttle") {
+    const Prefs& p = u.L.prefs;
+    std::vector<Node> out;
+    const auto text_meter = [&](std::string_view s) {
+        return frame(u, (h(text_owned(std::string{s}) | font(u.L.ui_size * 0.92f) | fg(u.L.ui.fg)) | pad(1, 3) | center | fill_width()).build());
+    };
+    if (p.lagometer & 1) out.push_back(meter(u, lag, false));
+    if (p.throttlemeter & 1) out.push_back(meter(u, throttle, true));
+    std::vector<Node> texts;
+    if (p.lagometer & 2) texts.push_back((node(text_meter(lag_text)) | grow()).build());
+    if (p.throttlemeter & 2) texts.push_back((node(text_meter(throttle_text)) | grow()).build());
+    if (!texts.empty()) out.push_back(h_list(std::move(texts), 1).build());
+    return (v_list(std::move(out), 1) | fill_width()).build();
+}
+
+/// The user list buttons: two per row, each filling its cell.
+[[nodiscard]] inline Node userlist_buttons(const Ui& u, std::string_view id, const std::vector<std::string>& labels) {
+    std::vector<Node> rows;
+    for (std::size_t i = 0; i < labels.size(); i += 2) {
+        std::vector<Node> pair;
+        for (std::size_t j = i; j < std::min(i + 2, labels.size()); ++j)
+            pair.push_back((node(button(u, id, labels[j], {.pad_x = 2, .pad_y = 1, .min_height = 17}, j)) | grow()).build());
+        rows.push_back((h_list(std::move(pair), 1) | fill_width()).build());
+    }
+    return (v_list(std::move(rows), 1) | fill_width()).build();
+}
+
+}  // namespace ircpp

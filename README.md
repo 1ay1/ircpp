@@ -126,7 +126,13 @@ Settings and networks are saved in
   words with digits or underscores, nor the word you're still typing.
   Right-click a red word for suggestions, Add to Dictionary or Ignore All.
   `ircpp --spell "some text" [lang]` shows what it flags and suggests.
-  Windows has none yet (its ISpellChecker isn't wired up)
+  On Windows (8 and later) the system's Spell Checking API, the one Edge and
+  Office use: a checker for each language you use (display languages and
+  keyboard layouts), a word wrong only if all of them say so, its own
+  autocorrect pairs (teh → the) first among the suggestions, Add to
+  Dictionary into the shared user dictionary. It builds with MinGW but hasn't
+  been run on Windows yet, and the rest of ircpp doesn't build there yet (the
+  socket layer is POSIX only)
 - **Stay Online** (ircpp menu, or Bouncer… in Networks), one window to stay in
   your channels while ircpp is closed:
   - **Your bouncers**: each bouncer you use, how many of its networks are

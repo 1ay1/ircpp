@@ -3,9 +3,11 @@
 //
 // Checker is the platform's dictionary behind one small interface:
 //
-//   macOS    NSSpellChecker: the system's dictionaries, automatic language
-//            detection per sentence, and the personal dictionary every other
-//            app shares (a word learned here is learned everywhere)
+//   macOS    NSSpellChecker: the system's dictionaries, each line's language
+//            read by NLLanguageRecognizer, and the personal dictionary every
+//            other app shares (a word learned here is learned everywhere)
+//   Windows  the Spell Checking API (ISpellCheckerFactory): one checker per
+//            language you use; a word is wrong only if all of them say so
 //   Linux    Enchant 2 (loaded at run time): Hunspell, Nuspell, Aspell or
 //            Voikko, whichever dictionaries are installed
 //   other    none (check() finds nothing)

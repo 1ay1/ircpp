@@ -92,6 +92,8 @@ target_include_directories(ircpp_spell PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/inclu
 target_compile_options(ircpp_spell PRIVATE ${ircpp_warnings})
 if(APPLE)
   target_link_libraries(ircpp_spell PRIVATE "-framework AppKit" "-framework NaturalLanguage" objc)
+elseif(WIN32)
+  target_link_libraries(ircpp_spell PRIVATE ole32)
 elseif(UNIX)
   target_link_libraries(ircpp_spell PRIVATE ${CMAKE_DL_LIBS})
 endif()

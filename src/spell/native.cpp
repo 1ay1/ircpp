@@ -4,6 +4,11 @@
 // mayag's Cocoa window is), so this stays a plain C++ file. NSString counts
 // in UTF-16 units; the ranges are mapped to and from UTF-8 bytes here.
 //
+// Windows: the Spell Checking API (Windows 8+, MsSpellCheckingFacility):
+// one checker per language you use (display languages and keyboard
+// layouts); a word is wrong only if every one of them says so. Its COM
+// interfaces are declared here, as spellcheck.h isn't in every SDK.
+//
 // Elsewhere: Enchant 2, opened with dlopen() so ircpp neither needs it to
 // build nor to run; when it isn't installed spelling is simply off.
 
@@ -13,8 +18,10 @@
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
+#include <cwchar>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #if defined(__APPLE__)
@@ -26,6 +33,13 @@ extern "C" void objc_autoreleasePoolPop(void*);
 #if !defined(_WIN32)
 #include <dlfcn.h>
 #include <sys/types.h>
+#else
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <objbase.h>
+#include <objidl.h>
 #endif
 
 namespace ircpp::spell {
@@ -332,11 +346,227 @@ private:
 
 #endif  // !_WIN32
 
+#if defined(_WIN32)
+
+// spellcheck.h, the parts used (the layouts are the SDK's)
+enum CORRECTIVE_ACTION_ { CA_NONE = 0, CA_GET_SUGGESTIONS = 1, CA_REPLACE = 2, CA_DELETE = 3 };
+
+struct ISpellingError_ : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE get_StartIndex(ULONG* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Length(ULONG* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_CorrectiveAction(CORRECTIVE_ACTION_* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Replacement(LPWSTR* value) = 0;
+};
+struct IEnumSpellingError_ : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE Next(ISpellingError_** value) = 0;
+};
+struct ISpellChecker_ : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE get_LanguageTag(LPWSTR* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE Check(LPCWSTR text, IEnumSpellingError_** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE Suggest(LPCWSTR word, IEnumString** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE Add(LPCWSTR word) = 0;
+    virtual HRESULT STDMETHODCALLTYPE Ignore(LPCWSTR word) = 0;
+    // AutoCorrect, GetOptionValue, get_OptionIds, get_Id, get_LocalizedName,
+    // add_/remove_SpellCheckerChanged, GetOptionDescription, ComprehensiveCheck follow
+};
+struct ISpellCheckerFactory_ : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE get_SupportedLanguages(IEnumString** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE IsSupported(LPCWSTR languageTag, BOOL* value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateSpellChecker(LPCWSTR languageTag, ISpellChecker_** value) = 0;
+};
+constexpr GUID clsid_factory{0x7ab36653, 0x1796, 0x484b, {0xbd, 0xfa, 0xe7, 0x4f, 0x1d, 0xb7, 0xc1, 0xdc}};
+constexpr GUID iid_factory{0x8e018a9d, 0x2415, 0x4677, {0xbf, 0x08, 0x79, 0x4e, 0xa6, 0x1f, 0x94, 0xbb}};
+
+/// A COM pointer that releases.
+template <class T>
+struct Com {
+    T* p = nullptr;
+    Com() = default;
+    Com(const Com&) = delete;
+    Com& operator=(const Com&) = delete;
+    Com(Com&& o) noexcept : p(std::exchange(o.p, nullptr)) {}
+    Com& operator=(Com&& o) noexcept { if (this != &o) { reset(); p = std::exchange(o.p, nullptr); } return *this; }
+    ~Com() { reset(); }
+    void reset() { if (p) p->Release(); p = nullptr; }
+    T** out() { reset(); return &p; }
+    T* operator->() const { return p; }
+    explicit operator bool() const { return p != nullptr; }
+};
+
+std::wstring wide(std::string_view s) {
+    if (s.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    std::wstring w(static_cast<std::size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+    return w;
+}
+std::string narrow(const wchar_t* w) {
+    if (w == nullptr || *w == 0) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+    std::string s(static_cast<std::size_t>(n > 0 ? n - 1 : 0), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
+    return s;
+}
+/// An IEnumString's strings (freeing them).
+std::vector<std::string> strings(IEnumString* e) {
+    std::vector<std::string> v;
+    if (e == nullptr) return v;
+    LPOLESTR s = nullptr;
+    ULONG got = 0;
+    while (e->Next(1, &s, &got) == S_OK && got == 1) {
+        v.push_back(narrow(s));
+        CoTaskMemFree(s);
+    }
+    return v;
+}
+
+class WinChecker final : public Checker {
+public:
+    WinChecker() {
+        const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        uninit_ = co == S_OK || co == S_FALSE;   // RPC_E_CHANGED_MODE: COM is up already, in another mode
+        if (FAILED(CoCreateInstance(clsid_factory, nullptr, CLSCTX_INPROC_SERVER, iid_factory, reinterpret_cast<void**>(factory_.out()))))
+            return;
+        Com<IEnumString> langs;
+        if (SUCCEEDED(factory_->get_SupportedLanguages(langs.out()))) available_ = strings(langs.p);
+        // the languages you use: Windows' display languages, then your keyboards'
+        ULONG count = 0, size = 0;
+        if (GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &count, nullptr, &size) && size > 0) {
+            std::wstring buf(size, L'\0');
+            if (GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &count, buf.data(), &size))
+                for (const wchar_t* p = buf.c_str(); *p != 0; p += wcslen(p) + 1) yours_.push_back(narrow(p));
+        }
+        HKL layouts[16];
+        const int nl = GetKeyboardLayoutList(16, layouts);
+        for (int k = 0; k < nl; ++k) {
+            wchar_t name[LOCALE_NAME_MAX_LENGTH];
+            const LANGID lang = LOWORD(reinterpret_cast<ULONG_PTR>(layouts[k]));
+            if (LCIDToLocaleName(MAKELCID(lang, SORT_DEFAULT), name, LOCALE_NAME_MAX_LENGTH, 0) > 0) yours_.push_back(narrow(name));
+        }
+        set_language("");
+    }
+    ~WinChecker() override {
+        checkers_.clear();
+        factory_.reset();
+        if (uninit_) CoUninitialize();
+    }
+    WinChecker(const WinChecker&) = delete;
+    WinChecker& operator=(const WinChecker&) = delete;
+
+    [[nodiscard]] std::string name() const override { return "Windows"; }
+    [[nodiscard]] bool available() const override { return !checkers_.empty(); }
+    [[nodiscard]] std::vector<std::string> languages() override { return available_; }
+    void set_language(std::string_view code) override {
+        if (!factory_) return;
+        checkers_.clear();
+        tags_of_checkers_.clear();
+        std::vector<std::string> want;
+        if (!code.empty()) want.emplace_back(code);
+        else want = yours_;
+        want.emplace_back("en-US");   // the last resort
+        for (const std::string& tag : want) {
+            if (checkers_.size() >= (code.empty() ? 4u : 1u)) break;
+            const std::string t = supported(tag);
+            if (t.empty() || std::ranges::contains(tags_of_checkers_, t)) continue;
+            Com<ISpellChecker_> c;
+            if (FAILED(factory_->CreateSpellChecker(wide(t).c_str(), c.out())) || !c) continue;
+            checkers_.push_back(std::move(c));
+            tags_of_checkers_.push_back(t);
+        }
+        if (checkers_.empty()) tags_of_checkers_.clear();
+        line_ = 0;
+        last_text_.clear();
+    }
+    /// A word is wrong when every language you use says so; the line's
+    /// language is the one with the fewest complaints (for suggestions).
+    [[nodiscard]] std::vector<Range> check(std::string_view text, std::span<const Range> words) override {
+        std::vector<Range> bad;
+        if (checkers_.empty() || words.empty()) return bad;
+        const std::wstring w = wide(text);
+        const std::vector<int> at = utf16_bytes(text);
+        std::vector<std::vector<Range>> per(checkers_.size());
+        replacement_.clear();
+        for (std::size_t c = 0; c < checkers_.size(); ++c) {
+            Com<IEnumSpellingError_> errs;
+            if (FAILED(checkers_[c]->Check(w.c_str(), errs.out())) || !errs) continue;
+            for (int guard = 0; guard < 256; ++guard) {
+                Com<ISpellingError_> e;
+                if (errs->Next(e.out()) != S_OK || !e) break;
+                ULONG start = 0, len = 0;
+                CORRECTIVE_ACTION_ act = CA_NONE;
+                e->get_StartIndex(&start);
+                e->get_Length(&len);
+                e->get_CorrectiveAction(&act);
+                if (act == CA_DELETE || act == CA_NONE || start + len >= at.size()) continue;   // a repeated word: not spelling
+                const int b0 = at[start], b1 = at[start + len];
+                for (const Range& r : words)
+                    if (r.first < b1 && b0 < r.second && !std::ranges::contains(per[c], r)) {
+                        per[c].push_back(r);
+                        if (act == CA_REPLACE) {   // a known slip ("teh"): what it should be comes first
+                            LPWSTR rep = nullptr;
+                            if (SUCCEEDED(e->get_Replacement(&rep)) && rep != nullptr) { replacement_.emplace_back(r, narrow(rep)); CoTaskMemFree(rep); }
+                        }
+                    }
+            }
+        }
+        line_ = 0;
+        for (std::size_t c = 1; c < per.size(); ++c) if (per[c].size() < per[line_].size()) line_ = c;
+        for (const Range& r : per[0])
+            if (std::ranges::all_of(per, [&](const std::vector<Range>& p) { return std::ranges::contains(p, r); })) bad.push_back(r);
+        last_text_ = std::string{text};
+        return bad;
+    }
+    [[nodiscard]] std::vector<std::string> suggest(std::string_view text, Range r) override {
+        std::vector<std::string> v;
+        if (checkers_.empty()) return v;
+        if (text != last_text_) line_ = 0;
+        for (const auto& [rr, rep] : replacement_) if (rr == r && text == last_text_) v.push_back(rep);
+        Com<IEnumString> e;
+        const std::wstring word = wide(text.substr(static_cast<std::size_t>(r.first), static_cast<std::size_t>(r.second - r.first)));
+        if (SUCCEEDED(checkers_[line_]->Suggest(word.c_str(), e.out())))
+            for (std::string& s : strings(e.p)) if (!std::ranges::contains(v, s)) v.push_back(std::move(s));
+        return v;
+    }
+    void learn(std::string_view w) override {
+        const std::wstring word = wide(w);
+        for (auto& c : checkers_) c->Add(word.c_str());   // the user dictionary, shared with other apps
+    }
+    void ignore(std::string_view w) override {
+        const std::wstring word = wide(w);
+        for (auto& c : checkers_) c->Ignore(word.c_str());
+    }
+
+private:
+    /// The supported tag for a language ("en-IN" -> en-IN, else en-*; "" none).
+    [[nodiscard]] std::string supported(std::string_view tag) const {
+        std::string t{tag};
+        std::ranges::replace(t, '_', '-');
+        BOOL ok = FALSE;
+        if (SUCCEEDED(factory_->IsSupported(wide(t).c_str(), &ok)) && ok) return t;
+        const std::string base = t.substr(0, t.find('-'));
+        for (const std::string& a : available_) if (a == base || a.starts_with(base + "-")) return a;
+        return {};
+    }
+
+    Com<ISpellCheckerFactory_> factory_;
+    std::vector<Com<ISpellChecker_>> checkers_;
+    std::vector<std::string> tags_of_checkers_, available_, yours_;
+    std::vector<std::pair<Range, std::string>> replacement_;
+    std::size_t line_ = 0;      ///< the checker that fits the last line best
+    std::string last_text_;
+    bool uninit_ = false;
+};
+
+#endif  // _WIN32
+
 }  // namespace
 
 std::unique_ptr<Checker> make_native() {
 #if defined(__APPLE__)
     if (auto mac = std::make_unique<MacChecker>(); mac->available()) return mac;
+#endif
+#if defined(_WIN32)
+    if (auto win = std::make_unique<WinChecker>(); win->available()) return win;
 #endif
 #if !defined(_WIN32)
     if (auto en = std::make_unique<EnchantChecker>(); en->available()) return en;

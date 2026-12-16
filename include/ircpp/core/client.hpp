@@ -22,8 +22,11 @@
 
 #include <ircpp/irc/message.hpp>
 
+#include <functional>
+#include <regex>
 #include <span>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace ircpp::core {
@@ -119,6 +122,41 @@ public:
     std::vector<Ev> muted;     ///< events not printed (Preferences: hide joins and parts ...)
     bool quiet_meta = false;   ///< joins, parts, nick and mode changes don't light up a tab
 
+    // ── what people used to write scripts for ──────────────────────────
+    /// Go away after this long without you (typing here, or the computer
+    /// telling the program you're at it: user_active); 0: never.
+    std::chrono::minutes away_after{0};
+    std::string away_message = "I'm away from the keyboard";
+    bool away_reply = false;       ///< while away, tell each person who writes privately, once
+    int  rejoin_after = -1;        ///< kicked: join again after this many seconds (-1: don't)
+    bool join_on_invite = false;   ///< an invite joins the channel
+    bool regain_nick = true;       ///< registered under another nick: take yours back when it frees up
+    int  smart_filter = 0;         ///< minutes: joins, parts and quits only of people who talked this recently (0: all)
+    std::vector<std::string> hide_containing;    ///< messages with any of these (a word, or /regex/) aren't shown
+    std::vector<std::string> no_highlight_from;  ///< nicks (bots) whose messages never highlight
+    bool strip_colors = false;     ///< others' colours and formatting are dropped
+    bool shortcodes = true;        ///< :rocket: becomes 🚀 as you send it
+    bool answer_ctcp = true;       ///< answer VERSION, PING, TIME ... (off: stay quiet)
+    std::string version_text;      ///< the VERSION answer ("": ircpp's own)
+    /// Your own CTCP answers: request -> command run on the server tab
+    /// (%s who asked, %d the whole request, %t the time).
+    std::vector<std::pair<std::string, std::string>> ctcp_replies;
+    /// Per-conversation attention: "network/name" (lowercase) -> level.
+    std::vector<std::pair<std::string, Level>> levels;
+    [[nodiscard]] Level level(const Session&) const;
+    [[nodiscard]] static std::string level_key(std::string_view network, std::string_view name);
+    /// Every line printed live (not history) goes here too: the program's log.
+    std::function<void(const Server&, const Session&, const Line&)> on_log;
+    /// A channel or query opened: its last lines from the log (where the
+    /// server won't send history), shown before anything new.
+    std::function<std::vector<Line>(const Server&, const Session&, const std::vector<EventFormat>& formats)> backlog;
+    /// You're here (a key, the mouse, the computer in use): back from an
+    /// automatic away.
+    [[nodiscard]] Effects user_active(Time now);
+    /// The last thing this nick was seen doing, on this server (/seen).
+    struct Seen { Time at; std::string what; };
+    [[nodiscard]] const Seen* last_seen(ServerId, std::string_view nick) const;
+
 private:
     struct In;   // one incoming message, with where it came from
     using Handler = void (Client::*)(In&);
@@ -180,6 +218,13 @@ private:
     void log_mention(const Server&, std::string_view where, std::string_view who, std::string_view text, Time at);
     void friend_state(Server&, std::string_view nick, bool online, Time at);
     void watch_friends(Server&, Effects& out, Time now);
+    void after_motd(Server&, Effects& out, Time now);
+    void saw(const Server&, std::string_view nick, std::string what, Time at);
+    void spoke(const Server&, std::string_view chan, std::string_view nick, Time at);
+    [[nodiscard]] bool smart_hidden(const Server&, const Session&, Ev, const std::vector<std::string>& args, Time at) const;
+    [[nodiscard]] bool hidden_text(std::string_view text) const;
+    [[nodiscard]] bool never_highlights(const Server&, std::string_view nick) const;
+    void answer_ctcp_request(In&, std::string_view command, std::string_view args);
 
     std::vector<Server>  servers_;
     std::vector<Session> sessions_;
@@ -190,6 +235,12 @@ private:
     const irc::Message* current_ = nullptr;   ///< the message being handled (its tags go on the lines it prints)
     bool history_ = false;                    ///< ... and it is part of a CHATHISTORY batch
     Effects outbox_;                          ///< what focus() wants sent (MARKREAD), out with the next tick
+    Time last_active_{};                      ///< you, last (auto-away)
+    bool internal_ = false;                   ///< input() run by the client itself (connect commands, CTCP replies)
+    std::unordered_map<std::string, Seen> seen_;     ///< "server nick" -> what they did last
+    std::unordered_map<std::string, Time> spoke_;    ///< "server #chan nick" -> when they last talked (smart filter)
+    mutable std::vector<std::string> hide_key_;      ///< hide_containing, as the patterns below were built from
+    mutable std::vector<std::regex>  hide_re_;
 };
 
 // ── helpers the UI shares ───────────────────────────────────────────────

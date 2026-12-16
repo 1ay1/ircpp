@@ -81,13 +81,15 @@ Settings and networks are saved in
 - channels, queries, the server tab; joins, parts, quits, kicks, nick changes,
   topics, modes (prefixes kept ranked), away status, WHO, WHOIS, CTCP ACTION,
   VERSION, PING, TIME, CLIENTINFO; highlights on your nick as a word
-- 35 `/commands` (`/help` lists them; anything else goes to the server as typed),
+- 41 `/commands` (`/help` lists them; anything else goes to the server as typed),
   a `/` popup that lists them with their usage while you type
 - unread counts and activity colours in the tree, the marker line where you left
   off, day separators, line selection and copy
-- the input box: history (Up/Down), Tab completion of nicks, channels and
-  commands, word moves and deletes, selection, cut/copy/paste (a multi-line paste
-  is sent line by line)
+- the input box: history (Up/Down), Tab completion of nicks (whoever talked
+  last first; "alice: ", "alice, " or "alice " as you like), channels,
+  commands (yours too) and `:shortcodes:`, word moves and deletes, selection,
+  cut/copy/paste (a long multi-line paste asks first: send each line, keep it
+  as one line, or cancel)
 - right-click menus on nicks, tabs and the chat; the menu bar by mouse or keyboard
   (F10, arrows, Enter); a menu taller than the window scrolls (arrows, wheel, keys)
 - Ctrl+PgUp/PgDn or Alt+Left/Right switch tabs, Alt+1..9 jumps, Ctrl+W closes,
@@ -102,11 +104,12 @@ Settings and networks are saved in
   nick and mode changes fold into one quiet line ("→ ivan joined · ← erin
   left · oscar joined and left · frank is now frankie") that opens with a
   click and never lights up a tab (Settings → Chat → Joins, parts and modes:
-  Fold, Show or Hide), other events are quiet lines
+  Fold, Show, Hide, or Smart: only for people who talked lately), other events are quiet lines
   with a mark on the rail, days a centred label, the marker a NEW line; no
   avatars. **Classic** keeps the IRC columns
-- **Settings** (Ctrl+,): four pages of cards (Appearance, Chat, Typing,
-  Notifications) with switches, dropdowns and steppers, applied as you change
+- **Settings** (Ctrl+,): seven pages of cards (Appearance, Chat, Typing,
+  Notifications, Automation, Logging, Your Commands) with switches, dropdowns,
+  steppers and buttons, applied as you change
   them: the theme (previewed live as you move through the list; Esc puts it
   back) and dark mode, the chat font (every installed monospace family) and
   its size, timestamps, nick colours, the sidebar or tabs, the user list and
@@ -114,8 +117,37 @@ Settings and networks are saved in
   parts and modes (fold, show, hide), the marker line, command suggestions,
   scrollback, link collecting, the cursor (block, bar or underline; blinking
   or not), the input bar (flush or framed, with or without your nick),
-  spelling and its language, desktop notifications, extra highlight words.
-  The self-check flips every one and checks it took effect.
+  spelling and its language, desktop notifications, extra highlight words,
+  and everything below. The self-check flips every one and checks it took
+  effect.
+- **What people used to write scripts for**, built in, each a setting:
+  - **logs**: every channel and query saved as plain text
+    (`~/Library/Logs/ircpp/<network>/<#channel>.log` on macOS,
+    `~/.local/share/ircpp/logs/...` elsewhere; the folder is a setting), one
+    tab-separated line per message; a tab opened again starts with its last
+    lines from the log where the server keeps no history; right-click a tab →
+    Open Log
+  - **auto-away**: away after N minutes away from the *computer* (macOS asks
+    the system, so working in another app isn't idle), back as soon as you
+    are; optionally answers private messages once each with your away message
+  - **smart filter**: joins, parts, quits and nick changes only of people who
+    talked in the last N minutes, so netsplits and idlers stay out of the way
+  - **filters**: hide messages containing words or a `/regex/`; never
+    highlight from some nicks (bots); drop others' colours
+  - **per-tab notifications** (right-click a tab → Notify Me): as in
+    Settings, about every message, only when mentioned, or never
+  - **sounds** for what notifies you (the system's sounds)
+  - **nick regain**: connected as `me_` because `me` was taken? It's watched
+    (MONITOR, else ISON each minute) and taken back when it frees up
+  - **rejoin when kicked** (at once, after 10 s or a minute), **join on
+    invite**
+  - **CTCP**: your own VERSION reply, your own answers to any request, or no
+    answers at all
+  - **emoji shortcodes** (`:rocket:` → 🚀, Tab completes them), `/shrug`,
+    `/tableflip`, `/unflip`, `/lenny`, `/slap`, `/seen nick` (what they did
+    last, and when)
+  - **Your Commands**: your own commands, replacements as you type, a menu of
+    your own, user list buttons, CTCP answers, each edited in a list
 - **Spelling**, with the system's own checker: on macOS NSSpellChecker (the
   system dictionaries; "Add to Dictionary" is shared with every other app),
   with each line's language read by NLLanguageRecognizer (a line in French is
@@ -168,13 +200,16 @@ Settings and networks are saved in
   - **Keyboard Shortcuts**, Fullscreen (F11), **About** (the logo, the link,
     Credits and the License)
 
-The menus keep to what most people use. The older power-user windows (text
-event formats, user commands, auto replace, CTCP replies, the character chart)
-are still in the code and the gallery, but no longer in the menus. Running a
+The menus keep to what most people use. Your own commands, replacements, CTCP
+answers, menu and user list buttons are in Settings → Your Commands; the text
+event formats and the character chart are still in the code and the gallery,
+but not in the menus. Running a
 soju of your own on this computer isn't done yet.
 
-Not done yet: DCC, plugins, sounds, more than one server per network, logging
-to disk.
+Not done yet: DCC, a plugin API (the usual plugins are built in, above), link
+previews, more than one server per network, a Windows build (the spell checker
+is ready; the socket layer is POSIX only). Spelling through Enchant on Linux
+hasn't been tried on a Linux machine yet.
 
 The gallery (`build/ircpp-gallery`) draws every window the kit has with sample
 data, including the bouncer wizard.
@@ -186,13 +221,15 @@ include/ircpp/
   irc/        message.hpp (IRCv3 tags, parse -> std::expected), casemap.hpp, isupport.hpp,
               numeric.hpp, ctcp.hpp, format.hpp (mIRC codes -> styled runs)
   core/       model.hpp (servers, sessions, members, lines; strong ids), client.hpp,
-              text_events.hpp, commands.hpp, settings.hpp
+              text_events.hpp, commands.hpp, settings.hpp, emoji.hpp (:shortcodes:),
+              log.hpp (the log file's lines, written and read back)
   net/        link.hpp
   ui/         the widgets (see the gallery), input_edit.hpp, menu_nav.hpp
               skin.hpp (themes), paint.hpp (the engines that draw them)
 src/          core/client.cpp, core/settings.cpp, net/link.cpp
 app/          main.cpp (the program), model.hpp (Model and Msg), view_sync.hpp (client -> view),
-              network_windows.hpp, networks.hpp, demo_network.hpp
+              network_windows.hpp, networks.hpp, demo_network.hpp, logger.hpp (logs on disk),
+              desktop.hpp (browser, notifications, sounds, idle time)
 tests/        core_tests.cpp (protocol and client, no window, no socket), tests.cpp (widgets)
 examples/     gallery.cpp, demo.hpp
 ```

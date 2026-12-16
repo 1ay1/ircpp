@@ -62,7 +62,11 @@ struct TabOptions {
     bool notify = false, beep = false, tray = true, taskbar = true;
     bool log = false, scrollback = true, strip_colors = false, hide_joins = false;
     bool autojoin = false, autoconnect = false;
+    int  level = 0;   ///< 0 as Settings say, 1 every message, 2 mentions only, 3 never
 };
+
+/// The tab menu's "Notify Me" choices, in core::Level's order.
+inline constexpr std::array<std::string_view, 4> level_labels{"As in Settings", "About Every Message", "Only When Mentioned", "Never"};
 
 enum class TabKind { channel, server, dialog, utility };
 
@@ -73,10 +77,18 @@ enum class TabKind { channel, server, dialog, utility };
     E head{E::item, name.empty() ? std::string{"<none>"} : std::string{name}};
     head.markup = E::heading;
     std::vector<E> m{std::move(head), E::sep()};
+    const auto notify = [&] {
+        std::vector<E> sub;
+        for (std::size_t i = 0; i < level_labels.size(); ++i)
+            sub.push_back(E{E::radio, std::string{level_labels[i]}, {}, o.level == static_cast<int>(i)});
+        m.push_back(E{E::submenu, "Notify Me", {}, false, true, std::move(sub)});
+    };
     switch (kind) {
         case TabKind::channel:
             m.push_back(it("Ban List\u2026"));
             m.push_back(E{E::check, "Join on Connect", {}, o.autojoin});
+            notify();
+            if (o.log) m.push_back(it("Open Log"));
             m.push_back(E::sep());
             m.push_back(it("Clear Text"));
             m.push_back(it("Leave Channel"));
@@ -95,6 +107,8 @@ enum class TabKind { channel, server, dialog, utility };
             break;
         case TabKind::dialog:
             m.push_back(it("User Info (WhoIs)"));
+            notify();
+            if (o.log) m.push_back(it("Open Log"));
             m.push_back(it("Clear Text"));
             m.push_back(E::sep());
             m.push_back(it("Close"));

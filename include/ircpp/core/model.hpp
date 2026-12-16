@@ -30,6 +30,10 @@ enum class Activity : std::uint8_t { none, data, message, highlight };
 
 enum class Kind : std::uint8_t { server, channel, query };
 
+/// How much a conversation may ask for your attention (the tab menu's
+/// Notifications): as Settings say, every message, only mentions, or never.
+enum class Level : std::uint8_t { usual, all, mentions, mute };
+
 /// One emoji on a message, and who put it there.
 struct Reaction {
     std::string emoji;
@@ -190,6 +194,14 @@ struct Server {
     std::optional<Time> retry_at;     ///< dropped: when to connect again
     int           retries = 0;        ///< drops in a row (the backoff)
     bool          user_quit = false;  ///< you disconnected: don't come back by yourself
+    // what people used to write scripts for
+    std::string   want_nick;          ///< the nick to take back when it frees up ("": none)
+    bool          auto_away = false;  ///< away because you were idle: activity brings you back
+    std::string   away_reason;        ///< what you said going away
+    std::vector<std::string> away_replied;   ///< nicks told you're away, since you went
+    std::vector<std::pair<std::string, Time>> rejoins;   ///< channels to join again (kicked), and when
+    bool          watched = false;    ///< friends and the wanted nick are watched (after the MOTD)
+    std::optional<Time> registered_at;
 
     [[nodiscard]] bool has_cap(std::string_view c) const {
         return std::ranges::find(caps, c) != caps.end();

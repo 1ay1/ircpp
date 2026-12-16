@@ -225,8 +225,8 @@ struct Completion {
 
 /// Complete the word before the caret from `names` (nicks, then channels,
 /// then commands when the word starts with '/'); Tab again cycles. A nick
-/// at the start of the line gets ": " after it.
-inline void complete(InputState& in, Completion& c, const std::vector<std::string>& names) {
+/// at the start of the line gets `suffix` (": ") after it.
+inline void complete(InputState& in, Completion& c, const std::vector<std::string>& names, std::string_view suffix = ": ") {
     const auto lower = [](std::string_view s) {
         std::string r{s};
         for (char& ch : r) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
@@ -248,8 +248,8 @@ inline void complete(InputState& in, Completion& c, const std::vector<std::strin
     // replace what the last completion (or the typed prefix) put there
     c.index = (c.index + 1) % static_cast<int>(c.candidates.size());
     const std::string& pick = c.candidates[static_cast<std::size_t>(c.index)];
-    const bool line_start = c.start == 0 && !pick.starts_with('/') && !pick.starts_with('#');
-    const std::string with = pick + (line_start ? ": " : " ");
+    const bool line_start = c.start == 0 && !pick.starts_with('/') && !pick.starts_with('#') && !pick.starts_with(':');
+    const std::string with = pick + (line_start ? std::string{suffix} : std::string{" "});
     const int end = in.caret_at();
     in.text.replace(static_cast<std::size_t>(c.start), static_cast<std::size_t>(end - c.start), with);
     in.sel_anchor = -1;

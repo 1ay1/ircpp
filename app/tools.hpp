@@ -14,6 +14,7 @@
 
 #include "model.hpp"
 #include "bouncer.hpp"
+#include "desktop.hpp"
 #include "fonts.hpp"
 #include "network_windows.hpp"
 
@@ -288,6 +289,15 @@ inline void apply_prefs(Model& m) {
     p.color_nicks = pref_on(m, "Appearance", "Colored nicknames", true);
     m.client.color_nicks = p.color_nicks;
     p.stamp = pref_on(m, "Appearance", "Show timestamps", true);
+    {
+        const std::string f = pref(m, "Appearance", "Timestamp format").value_or("13:45");
+        const std::string fmt = f == "13:45:09" ? "%H:%M:%S " : f == "1:45 PM" ? "%I:%M %p " : "%H:%M ";
+        if (fmt != p.stamp_format) {
+            p.stamp_format = fmt;
+            app::detail::stamp_format() = fmt;
+            m.synced.edit_rev = ~0ull;   // the times again
+        }
+    }
     p.compact = pref_on(m, "Appearance", "Compact lists", false);
     p.text_size = static_cast<float>(std::clamp(pref_int(m, "Appearance", "Text size", 13), 8, 32));
     p.chat_font = pref(m, "Appearance", "Font").value_or("");
@@ -325,7 +335,9 @@ inline void apply_prefs(Model& m) {
         m.client.muted.insert(m.client.muted.end(), {core::Ev::join, core::Ev::part, core::Ev::part_reason, core::Ev::quit,
                                                      core::Ev::change_nick, core::Ev::chan_mode});
     m.client.quiet_meta = meta != "Show";
-    if (const bool fold = meta == "Fold"; fold != m.synced.fold_meta) {
+    m.smart_minutes = std::clamp(pref_int(m, "Chat", "Smart: talked within", 30), 1, 1440);
+    m.client.smart_filter = meta == "Smart" ? m.smart_minutes : 0;
+    if (const bool fold = meta == "Fold" || meta == "Smart"; fold != m.synced.fold_meta) {
         m.synced.fold_meta = fold;
         m.synced.edit_rev = ~0ull;   // lay the chat out again
     }
@@ -335,11 +347,63 @@ inline void apply_prefs(Model& m) {
     m.notifications = pref_on(m, "Notifications", "Notify me", true);
     m.notify_when_focused = pref_on(m, "Notifications", "Even when ircpp is in front", false);
     m.client.highlight_words.clear();
-    if (const auto w = pref(m, "Notifications", "Also highlight"))
-        for (auto part : std::views::split(*w, ',')) {
-            std::string s{part.begin(), part.end()};
-            std::erase(s, ' ');
-            if (!s.empty()) m.client.highlight_words.push_back(std::move(s));
+    // a comma-separated entry, trimmed
+    const auto words = [&](std::string_view page, std::string_view label, bool keep_spaces) {
+        std::vector<std::string> v;
+        if (const auto w = pref(m, page, label))
+            for (auto part : std::views::split(*w, ',')) {
+                std::string s{part.begin(), part.end()};
+                if (keep_spaces) {
+                    while (!s.empty() && s.front() == ' ') s.erase(0, 1);
+                    while (!s.empty() && s.back() == ' ') s.pop_back();
+                } else std::erase(s, ' ');
+                if (!s.empty()) v.push_back(std::move(s));
+            }
+        return v;
+    };
+    m.client.highlight_words = words("Notifications", "Also highlight", false);
+    m.client.no_highlight_from = words("Notifications", "Never highlight from", false);
+    m.client.hide_containing = words("Chat", "Hide messages containing", true);
+    m.client.strip_colors = !pref_on(m, "Chat", "Show colours in messages", true);
+    m.sound = pref(m, "Notifications", "Play a sound").value_or("None");
+    m.sound_when_focused = pref_on(m, "Notifications", "Sound even when ircpp is in front", false);
+    // Typing: sending
+    m.client.shortcodes = pref_on(m, "Typing", "Turn :shortcodes: into emoji", true);
+    {
+        const std::string s = pref(m, "Typing", "After a completed nick").value_or("Colon");
+        m.nick_suffix = s == "Comma" ? ", " : s == "Space" ? " " : ": ";
+        const std::string pm = pref(m, "Typing", "Pasting several lines").value_or("Ask first");
+        m.paste_mode = pm == "Send each line" ? 1 : pm == "Keep as one line" ? 2 : 0;
+        m.paste_max = std::clamp(pref_int(m, "Typing", "Ask when pasting more than", 3), 1, 1000);
+    }
+    // Automation
+    m.client.away_after = std::chrono::minutes{std::clamp(pref_int(m, "Automation", "Go away after", 0), 0, 600)};
+    m.client.away_message = pref(m, "Automation", "Away message").value_or("I'm away from the keyboard");
+    m.client.away_reply = pref_on(m, "Automation", "Answer private messages while away", false);
+    {
+        const std::string k = pref(m, "Automation", "When I'm kicked").value_or("Stay out");
+        m.client.rejoin_after = k == "Rejoin at once" ? 0 : k == "Rejoin after 10 s" ? 10 : k == "Rejoin after a minute" ? 60 : -1;
+    }
+    m.client.join_on_invite = pref_on(m, "Automation", "Join channels I'm invited to", false);
+    m.client.regain_nick = pref_on(m, "Automation", "Take my nick back when it's free", true);
+    m.client.answer_ctcp = pref_on(m, "Automation", "Answer CTCP requests", true);
+    m.client.version_text = pref(m, "Automation", "Version reply").value_or("");
+    m.client.ctcp_replies.clear();
+    for (const auto& r : list_rows(m, "ctcpreply"))
+        if (r.size() >= 2 && !r[0].empty() && !r[1].empty()) m.client.ctcp_replies.emplace_back(r[0], r[1]);
+    // Logging
+    m.logger->on = pref_on(m, "Logging", "Save conversations", true);
+    m.logger->server_tabs = pref_on(m, "Logging", "Save server messages too", false);
+    m.logger->set_folder(pref(m, "Logging", "Log folder").value_or(""));
+    m.logger->backlog = pref_on(m, "Logging", "Show the last lines when a tab opens", true)
+                            ? static_cast<std::size_t>(std::clamp(pref_int(m, "Logging", "Lines to show", 50), 0, 1000)) : 0;
+    // the tabs' own notification levels
+    m.client.levels.clear();
+    for (const auto& r : list_rows(m, "levels"))
+        if (r.size() >= 2) {
+            const core::Level lv = r[1] == "all" ? core::Level::all : r[1] == "mentions" ? core::Level::mentions
+                                 : r[1] == "mute" ? core::Level::mute : core::Level::usual;
+            if (lv != core::Level::usual) m.client.levels.emplace_back(r[0], lv);
         }
     // the Settings lists that change things
     const auto buttons = list_rows(m, "buttons");
@@ -438,6 +502,7 @@ inline void close(Model& m, Tool t) {
     };
     if (mine(m.field)) networks::focus_field(m, Field::none, false);
     if (t == Tool::text_events) m.tools.te.edit = -1;
+    if (t == Tool::message) m.paste_lines.clear();
     if (t == Tool::edit_list) m.tools.el.edit_col = -1;
     if (t == Tool::preferences) m.tools.prefs.edit.row = -1;
     if (t == Tool::bouncer) bnc::stop(m.tools.bnc);
@@ -566,7 +631,10 @@ inline void ask(Model& m, Ask a, std::string title, std::string label, std::stri
         case Tool::plugins: return plugins_window(u, {}, -1);
         case Tool::dcc_chat: return dcc_chat_list(u, {}, {});
         case Tool::transfers: return file_transfers(u, {}, -1);
-        case Tool::message: return message_dialog(u, "msg", ts.message.text, {{"_OK", true}});
+        case Tool::message:
+            if (!m.paste_lines.empty())
+                return message_dialog(u, "msg", ts.message.text, {{"_Cancel"}, {"As _One Line"}, {std::format("_Send {} Lines", m.paste_lines.size()), true}});
+            return message_dialog(u, "msg", ts.message.text, {{"_OK", true}});
         case Tool::bouncer: {
             const BouncerSetup& b = ts.bnc;
             const std::string* values[] = {&b.v.host, &b.v.user, &b.v.password, &b.v.other_host, &b.v.other_name, &b.v.account, &b.v.ppass};
@@ -710,7 +778,7 @@ inline void ask(Model& m, Ask a, std::string title, std::string label, std::stri
                 if ((i = btn("dcc-btn", 5)) >= 0) return h(t, on_button, i);
                 if ((i = btn("dcc-show", 3)) >= 0) return h(t, on_radio, i);
                 break;
-            case Tool::message: if ((i = btn("msg", 1)) >= 0) return h(t, on_button, i); break;
+            case Tool::message: if ((i = btn("msg", 3)) >= 0) return h(t, on_button, i); break;
             case Tool::count_: break;
         }
     }
@@ -992,6 +1060,31 @@ inline void step_spin(std::string& value, int dir, int lo = 0, int hi = 1 << 30)
     value = std::to_string(std::clamp(n + dir, lo, hi));
 }
 
+/// The Settings lists a button opens, by the button's row.
+[[nodiscard]] inline std::string_view pref_list(std::string_view label) {
+    if (label == "Your commands") return "commands";
+    if (label == "Replace as you type") return "replace";
+    if (label == "Your menu") return "usermenu";
+    if (label == "User list buttons") return "buttons";
+    if (label == "CTCP answers") return "ctcpreply";
+    return {};
+}
+
+/// A Settings button: open its list, or its folder.
+inline void pref_button(Model& m, std::string_view label) {
+    if (label == "Open the log folder") {
+        std::error_code ec;
+        std::filesystem::create_directories(m.logger->folder(), ec);
+        (void)desktop::open_folder(m.logger->folder().string());
+        return;
+    }
+    if (const std::string_view which = pref_list(label); !which.empty()) {
+        m.tools.el_which = std::string{which};
+        start_list(m);
+        if (!is_open(m, Tool::edit_list)) m.tools.open.push_back(Tool::edit_list);
+    }
+}
+
 inline void focus_session(Model& m, core::SessionId id, Out& o) {
     if (id != core::SessionId{}) o.focus = id;
     (void)m;
@@ -1005,6 +1098,21 @@ inline void run(Model& m, core::ServerId server, std::string_view line, Out& o) 
         if (f == nullptr || f->server != server) where = s->tab;
     }
     for (auto& e : m.client.input(where, line, core::Clock::now())) o.fx.push_back(std::move(e));
+}
+
+/// The answer to "Send these lines?": 0 cancel, 1 as one line in the box, 2 send.
+inline void answer_paste(Model& m, int choice, Out& o) {
+    std::vector<std::string> lines = std::exchange(m.paste_lines, {});
+    if (lines.empty()) return;
+    if (choice == 1) {
+        std::string one;
+        for (const std::string& l : lines) one += (one.empty() ? "" : " ") + l;
+        edit::clear(m.win.sess.input);
+        edit::insert(m.win.sess.input, one);
+    } else if (choice == 2) {
+        for (const std::string& l : lines)
+            for (auto& e : m.client.input(m.paste_to, l, core::Clock::now())) o.fx.push_back(std::move(e));
+    }
 }
 
 /// The answer to the prompt.
@@ -1361,6 +1469,7 @@ inline void handle(Model& m, const msg::ToolHit& x, Out& o) {
             switch (x.part) {
                 case on_pref:
                     if (r.kind == Setting::toggle || r.kind == Setting::toggle_right) set_pref(m, r, r.value == "1" ? "0" : "1", o);
+                    else if (r.kind == Setting::button_) pref_button(m, r.label);
                     else if (r.kind == Setting::combo_) {
                         // open its list under it, the current choice lit
                         const auto c = pref_choices(r.label, p.fonts);
@@ -1374,9 +1483,8 @@ inline void handle(Model& m, const msg::ToolHit& x, Out& o) {
                     break;
                 case on_spin_up: case on_spin_down: {
                     std::string v = r.value;
-                    const bool is_size = r.label == "Text size";
-                    const int step = r.label == "Scrollback" ? 500 : 1;
-                    step_spin(v, x.part == on_spin_up ? step : -step, is_size ? 8 : 100, is_size ? 32 : 100000);
+                    const SpinRange sr = pref_spin(r.label);
+                    step_spin(v, x.part == on_spin_up ? sr.step : -sr.step, sr.lo, sr.hi);
                     set_pref(m, r, v, o);
                     break;
                 }
@@ -1455,7 +1563,7 @@ inline void handle(Model& m, const msg::ToolHit& x, Out& o) {
         case Tool::transfers:
             if (x.part == on_button && x.i == 4) o.open_folder = expand("~/Downloads").string();
             break;
-        case Tool::message: close(m, x.tool); break;
+        case Tool::message: answer_paste(m, m.paste_lines.empty() ? 0 : x.i, o); close(m, x.tool); break;
         case Tool::count_: break;
     }
 }
@@ -1504,7 +1612,8 @@ inline bool key(Model& m, Tool t, Key k, Mods mods, Out& o) {
             case Tool::edit_list: edit_cell(m, 0); return true;
             case Tool::url_grabber: handle(m, {t, on_row, ts.url_sel, 2}, o); return true;
             case Tool::mentions: handle(m, {t, on_row, ts.mention_sel, 2}, o); return true;
-            case Tool::message: case Tool::about: close(m, t); return true;
+            case Tool::message: answer_paste(m, 2, o); close(m, t); return true;
+            case Tool::about: close(m, t); return true;
             case Tool::preferences: if (m.field == Field::pref) { networks::focus_field(m, Field::none, false); return true; } return false;
             case Tool::bouncer: handle(m, {t, on_button, 2, 1}, o); return true;
             default: return false;

@@ -768,6 +768,9 @@ inline const std::vector<Scene>& scenes() {
         {"preferences", {780, 560}, "Settings: Appearance"},
         {"prefs-chat", {780, 560}, "Settings: Chat"},
         {"prefs-alerts", {780, 560}, "Settings: Notifications"},
+        {"prefs-automation", {780, 600}, "Settings: Automation"},
+        {"prefs-logging", {780, 560}, "Settings: Logging"},
+        {"prefs-commands", {780, 560}, "Settings: Your Commands"},
         {"prefs-dropdown", {780, 560}, "Settings: the Theme dropdown open"},
         {"channel-list", {640, 480}, "Channel List"},
         {"ban-list", {700, 300}, "Ban List"},
@@ -921,6 +924,9 @@ inline State make_scene(std::string_view name, Vec2 size) {
     }
     if (name == "prefs-chat") st.prefs_win.page = "Chat";
     if (name == "prefs-alerts") st.prefs_win.page = "Notifications";
+    if (name == "prefs-automation") st.prefs_win.page = "Automation";
+    if (name == "prefs-logging") st.prefs_win.page = "Logging";
+    if (name == "prefs-commands") st.prefs_win.page = "Your Commands";
     st.prefs_win.fonts = {"SF Mono", "Menlo", "Monaco", "JetBrains Mono", "Fira Code", "Courier New"};
     st.prefs_win.live = {{"Font", "SF Mono"}};
     if (name == "prefs-dropdown") {

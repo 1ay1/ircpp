@@ -5,6 +5,7 @@
 // every window. Msg is one alternative per thing that can happen; the
 // program's update() is the only place a Model changes.
 
+#include "logger.hpp"
 #include "networks.hpp"
 #include "tool_state.hpp"
 #include "view_sync.hpp"
@@ -177,6 +178,16 @@ struct Model {
     bool            notifications = true;   ///< desktop notifications for highlights and private messages
     bool            notify_when_focused = false;   ///< ... even while the window has focus
     bool            cmd_hints = true;       ///< the "/" command list while typing a command
+    std::string     sound = "None";         ///< played for what notifies you
+    bool            sound_when_focused = false;
+    std::string     nick_suffix = ": ";     ///< what Tab puts after a nick at the start of a line
+    int             paste_mode = 0;         ///< 0 ask first, 1 send each line, 2 keep as one line
+    int             paste_max = 3;          ///< ... ask for pastes over this many lines
+    int             smart_minutes = 30;     ///< the smart filter's window (used when it's on)
+    std::vector<std::string> paste_lines;   ///< a paste waiting for "Send"
+    core::SessionId paste_to{};
+    std::shared_ptr<Logger> logger = std::make_shared<Logger>();   ///< shared: screenshots copy the model
+    double          idle_reported = 0;      ///< the computer's idle time last tick (auto-away)
     /// scroll positions of the lists that keep none of their own (views
     /// make them on first use, so the model's copy is mutable)
     mutable ui::Scrolls scrolls;

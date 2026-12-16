@@ -257,7 +257,7 @@ struct NetworkEditState {
 // entry. Everything applies as it changes.
 
 struct Setting {
-    enum Kind { header, toggle, toggle_right, spin, entry_, file, combo_, note, alert_row, swatches } kind = toggle;
+    enum Kind { header, toggle, toggle_right, spin, entry_, file, combo_, note, alert_row, swatches, button_ } kind = toggle;
     std::string label;
     std::string value;        ///< "1"/"0" for toggles; the text / number / chosen item otherwise
     std::string unit;         ///< spin: "px", "lines", ...
@@ -268,7 +268,7 @@ struct Setting {
 /// The pages, in the sidebar's order: (group, pages); one group, no title.
 [[nodiscard]] inline const std::vector<std::pair<std::string, std::vector<std::string>>>& pref_categories() {
     static const std::vector<std::pair<std::string, std::vector<std::string>>> c{
-        {"", {"Appearance", "Chat", "Typing", "Notifications"}},
+        {"", {"Appearance", "Chat", "Typing", "Notifications", "Automation", "Logging", "Your Commands"}},
     };
     return c;
 }
@@ -279,6 +279,9 @@ struct Setting {
     if (page == "Chat") return "#";
     if (page == "Typing") return "\u270e";
     if (page == "Notifications") return "\u25c9";
+    if (page == "Automation") return "\u21bb";
+    if (page == "Logging") return "\u2261";
+    if (page == "Your Commands") return "/";
     return "\u2022";
 }
 
@@ -292,19 +295,24 @@ struct Setting {
     };
     const auto E = [](std::string l, std::string v, std::string help = {}) { return S{S::entry_, std::move(l), std::move(v), {}, true, std::move(help)}; };
     const auto C = [](std::string l, std::string v, std::string help = {}) { return S{S::combo_, std::move(l), std::move(v), {}, true, std::move(help)}; };
+    const auto B = [](std::string l, std::string button, std::string help = {}) { return S{S::button_, std::move(l), std::move(button), {}, true, std::move(help)}; };
     if (page == "Appearance") return {
         H("Look"), C("Theme", "ircpp", "The colours of every window and of the chat"), T("Dark mode", false),
         H("Chat text"), C("Font", ""), N("Text size", "13", "px"), T("Show timestamps", true),
+        C("Timestamp format", "13:45"),
         T("Colored nicknames", true, "Everyone's nickname in a colour of its own"),
         H("Layout"), C("Channels", "Sidebar", "Where your channels are listed"), T("Show user list", true),
         T("Show topic bar", true), T("Compact lists", false, "Tighter rows in the channel and user lists")};
     if (page == "Chat") return {
         H("Messages"), C("Message layout", "Modern", "Modern groups messages under each sender's name; Classic keeps the IRC columns"),
-        C("Joins, parts and modes", "Fold", "Fold keeps each run of them to one quiet line you can open; they never light up a tab"),
+        C("Joins, parts and modes", "Fold", "Fold keeps each run of them to one quiet line you can open; Smart shows them only for people who talked lately"),
+        N("Smart: talked within", "30", "min", "With Smart, someone coming, going or renaming shows if they said something this recently"),
         T("Mark where I stopped reading", true, "A line under the last message you saw"),
         N("New group after", "5", "min", "Modern layout: a pause this long puts the sender's name over their next message again"),
         T("Suggest commands as I type /", true),
         T("Let others see when I'm typing", true, "On servers that support it (IRCv3 typing)"),
+        H("Filters"), E("Hide messages containing", "", "Words or phrases, separated by commas; /a regex/ for a pattern"),
+        T("Show colours in messages", true, "Off drops the colours, bold and underlines others send"),
         H("History"), T("Fetch what I missed", true, "On joining, get the messages from while you were away (servers with chathistory)"),
         N("Scrollback", "2000", "lines", "How much of each conversation to keep"),
         T("Collect links", true, "Keep the links people post in Window \u2192 Links")};
@@ -312,12 +320,45 @@ struct Setting {
         H("Cursor"), C("Cursor shape", "Block", "The caret in the input box"), T("Cursor blinks", true),
         H("Input box"), C("Input bar", "Flush", "Flush runs edge to edge under the chat; Framed is a box with room around it"),
         T("Show my nick by the input", true, "Click it to change your nick"),
+        H("Sending"), T("Turn :shortcodes: into emoji", true, ":rocket: becomes \U0001F680 as you send it; Tab completes them"),
+        C("After a completed nick", "Colon", "What Tab puts after a nick at the start of a line: \"alice: \", \"alice, \" or \"alice \""),
+        C("Pasting several lines", "Ask first", "Ask before sending a long paste, send each line, or keep it in the box as one line"),
+        N("Ask when pasting more than", "3", "lines"),
         H("Spelling"), T("Check spelling as I type", true, "With the system's dictionaries; nicks, channels, links and commands are never flagged"),
         C("Spelling language", "Automatic", "Automatic tells each line's language by itself where the system can")};
     if (page == "Notifications") return {
         H("Desktop notifications"), T("Notify me", true, "When someone mentions you or writes to you privately"),
         T("Even when ircpp is in front", false),
-        H("Highlights"), E("Also highlight", "", "Words besides your nickname, separated by commas")};
+        H("Sound"), C("Play a sound", "None", "For what notifies you: mentions, private messages, channels set to every message"),
+        T("Sound even when ircpp is in front", false),
+        H("Highlights"), E("Also highlight", "", "Words besides your nickname, separated by commas"),
+        E("Never highlight from", "", "Nicks whose messages never highlight (bots), separated by commas"),
+        S{S::note, "Right-click a tab to set how much it may ask for you: every message, only mentions, or nothing."}};
+    if (page == "Automation") return {
+        H("Away"), N("Go away after", "0", "min", "Away when you've left the computer this long (0: never); coming back sets you back"),
+        E("Away message", "I'm away from the keyboard"),
+        T("Answer private messages while away", false, "Once to each person, with your away message"),
+        H("Channels"), C("When I'm kicked", "Stay out"),
+        T("Join channels I'm invited to", false),
+        H("Nickname"), T("Take my nick back when it's free", true, "When you had to connect under another one (MONITOR, else a check each minute)"),
+        H("Requests from others"), T("Answer CTCP requests", true, "VERSION, PING and TIME: off keeps your client and clock to yourself"),
+        E("Version reply", "", "What VERSION answers; empty: ircpp's own"),
+        B("CTCP answers", "Edit\u2026", "Your own answers to other requests")};
+    if (page == "Logging") return {
+        H("Logs"), T("Save conversations", true, "Plain text, a file for each channel and person, one line per message"),
+        T("Save server messages too", false, "The server tab: notices, the MOTD, replies"),
+        E("Log folder", "", "Empty: the usual place for this system"),
+        B("Open the log folder", "Open"),
+        H("Reading back"), T("Show the last lines when a tab opens", true, "From its log, where the server keeps no history of its own"),
+        N("Lines to show", "50", "lines")};
+    if (page == "Your Commands") return {
+        H("What scripts used to do"),
+        B("Your commands", "Edit\u2026", "Commands of your own: /greet bob runs what you say /greet does"),
+        B("Replace as you type", "Edit\u2026", "Words swapped as you send them (teh \u2192 the)"),
+        B("Your menu", "Edit\u2026", "A menu in the menu bar with commands of your own"),
+        B("User list buttons", "Edit\u2026", "The buttons under the user list"),
+        B("CTCP answers", "Edit\u2026", "Your own answers to CTCP requests"),
+        S{S::note, "Built in: /seen, /shrug, /tableflip, /unflip, /lenny, /slap, :shortcodes:, auto-away, smart filter, logs."}};
     return {};
 }
 
@@ -339,9 +380,20 @@ struct Setting {
     if (label == "Font") return fonts;
     if (label == "Channels") return {"Sidebar", "Tabs"};
     if (label == "Message layout") return {"Modern", "Classic"};
-    if (label == "Joins, parts and modes") return {"Fold", "Show", "Hide"};
+    if (label == "Joins, parts and modes") return {"Fold", "Show", "Hide", "Smart"};
     if (label == "Cursor shape") return {"Block", "Bar", "Underline"};
     if (label == "Input bar") return {"Flush", "Framed"};
+    if (label == "Timestamp format") return {"13:45", "13:45:09", "1:45 PM"};
+    if (label == "After a completed nick") return {"Colon", "Comma", "Space"};
+    if (label == "Pasting several lines") return {"Ask first", "Send each line", "Keep as one line"};
+    if (label == "When I'm kicked") return {"Stay out", "Rejoin at once", "Rejoin after 10 s", "Rejoin after a minute"};
+    if (label == "Play a sound") {
+#if defined(__APPLE__)
+        return {"None", "Glass", "Ping", "Pop", "Tink", "Purr", "Submarine", "Funk", "Hero", "Bottle", "Frog", "Morse", "Blow", "Basso", "Sosumi"};
+#else
+        return {"None", "Message", "Bell", "Complete", "Dialog"};
+#endif
+    }
     if (label == "Spelling language") {
         std::vector<std::string> v{"Automatic"};
         v.insert(v.end(), spell_languages().begin(), spell_languages().end());
@@ -353,6 +405,19 @@ struct Setting {
 /// The saved value of a setting: "Page/Label" in `values`, else its default.
 [[nodiscard]] inline std::string pref_key(std::string_view page, std::string_view label) {
     return std::string{page} + "/" + std::string{label};
+}
+
+/// A stepper's range and step.
+struct SpinRange { int lo = 0, hi = 1 << 30, step = 1; };
+[[nodiscard]] inline SpinRange pref_spin(std::string_view label) {
+    if (label == "Text size") return {8, 32, 1};
+    if (label == "Scrollback") return {100, 100000, 500};
+    if (label == "New group after") return {1, 1440, 1};
+    if (label == "Smart: talked within") return {1, 1440, 5};
+    if (label == "Go away after") return {0, 600, 5};
+    if (label == "Lines to show") return {0, 1000, 10};
+    if (label == "Ask when pasting more than") return {1, 1000, 1};
+    return {};
 }
 
 /// A page's rows with the saved values laid over the defaults, then the
@@ -450,6 +515,13 @@ inline constexpr float pref_combo_w = 220;
             case Setting::entry_: case Setting::file:
                 control = entry(u, "pref", r.value, entry_opts(r, i), i);
                 break;
+            case Setting::button_:
+                control = button(u, "pref", r.value, {.sensitive = r.sensitive, .min_width = 90}, i);
+                break;
+            case Setting::note:
+                flush();
+                out.push_back((h(text_owned(r.label) | font(small) | fg(k.fg.fade(0.55f)) | wrap_text) | margin(6, 0, 0, 4) | fill_width()).build());
+                continue;
             default: break;
         }
         std::vector<Node> words;

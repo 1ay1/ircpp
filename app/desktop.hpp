@@ -3,12 +3,20 @@
 //
 //   open_url("https://...")       the default browser (open / xdg-open)
 //   notify("alice on #ircpp", "ircpp: hi")   a desktop notification
+//   play_sound("Glass")           a system sound
+//   idle_seconds()                how long the computer has been left alone
 //
 // Both start a helper program and return at once; a thread reaps it.
 
 #include <spawn.h>
 #include <sys/wait.h>
+#if defined(__APPLE__)
+#include <dlfcn.h>
+#endif
 
+#include <chrono>
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -93,6 +101,47 @@ inline bool notify(std::string_view title, std::string_view body) {
                               detail::applescript_quote(t)});
 #else
     return detail::spawn({"notify-send", "--app-name=ircpp", t, b});
+#endif
+}
+
+/// The sounds a highlight can play (the system's own); "None" first.
+[[nodiscard]] inline std::vector<std::string> sound_names() {
+#if defined(__APPLE__)
+    return {"None", "Glass", "Ping", "Pop", "Tink", "Purr", "Submarine", "Funk", "Hero", "Bottle", "Frog", "Morse", "Blow", "Basso", "Sosumi"};
+#else
+    return {"None", "Message", "Bell", "Complete", "Dialog"};
+#endif
+}
+
+/// Play a sound by its name from sound_names() (at most a few a second).
+inline bool play_sound(std::string_view name) {
+    if (name.empty() || name == "None") return false;
+    static std::chrono::steady_clock::time_point last{};
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last < std::chrono::milliseconds{700}) return false;
+    last = now;
+#if defined(__APPLE__)
+    return detail::spawn({"afplay", "/System/Library/Sounds/" + std::string{name} + ".aiff"});
+#else
+    const std::string id = name == "Bell" ? "bell" : name == "Complete" ? "complete" : name == "Dialog" ? "dialog-information"
+                                                                                      : "message-new-instant";
+    return detail::spawn({"canberra-gtk-play", "-i", id});
+#endif
+}
+
+/// How long since the last key press or mouse move anywhere on the computer
+/// (not only in ircpp); none where the system won't say.
+[[nodiscard]] inline std::optional<double> idle_seconds() {
+#if defined(__APPLE__)
+    using Fn = double (*)(std::int32_t, std::uint32_t);
+    static Fn fn = [] {
+        void* cg = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY);
+        return cg ? reinterpret_cast<Fn>(dlsym(cg, "CGEventSourceSecondsSinceLastEventType")) : nullptr;
+    }();
+    if (fn == nullptr) return std::nullopt;
+    return fn(0 /* kCGEventSourceStateCombinedSessionState */, ~0u /* kCGAnyInputEventType */);
+#else
+    return std::nullopt;
 #endif
 }
 

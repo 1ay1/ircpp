@@ -3,6 +3,8 @@
 // Each check names what it proves; a failure prints where it is.
 
 #include <ircpp/core/client.hpp>
+#include <ircpp/core/emoji.hpp>
+#include <ircpp/core/log.hpp>
 #include <ircpp/core/settings.hpp>
 #include <ircpp/irc/casemap.hpp>
 #include <ircpp/irc/ctcp.hpp>
@@ -158,6 +160,151 @@ void test_quiet_meta() {
     h.c.quiet_meta = false;
     h.line(":frank!~f@h JOIN #ircpp");
     check(h.chan("#ircpp")->activity == core::Activity::data, "loud ones do");
+}
+
+/// What people used to write scripts for: each is a setting on the client.
+void test_automation() {
+    section("automation");
+    using namespace std::chrono_literals;
+    // shortcodes
+    check(core::expand_shortcodes("ship it :rocket: :+1:") == "ship it \U0001F680 \U0001F44D", "shortcodes become emoji");
+    check(core::expand_shortcodes("at 12:30:45 see C:\\x: and :nope: and a:smile:") == "at 12:30:45 see C:\\x: and :nope: and a:smile:",
+          "times, paths, unknown names and words before a colon stay");
+    check(!core::shortcodes_starting("roc").empty() && core::shortcodes_starting("roc")[0] == ":rocket:", "shortcodes complete");
+
+    // the nick back: in as me_, MONITOR after the MOTD, NICK when it frees up
+    {
+        Harness h;
+        h.line(":irc.test 433 * me :Nickname is already in use");
+        h.line(":irc.test 001 me_ :Welcome");
+        h.line(":irc.test 005 me_ CHANTYPES=# PREFIX=(ov)@+ MONITOR=100 :are supported");
+        h.line(":irc.test 376 me_ :End of MOTD");
+        check(h.sent_line("MONITOR + me"), "the nick you couldn't have is watched");
+        h.line(":irc.test 731 me_ :me");
+        check(h.sent_line("NICK me"), "and taken when it goes offline");
+        h.line(":me_!~u@h NICK me");
+        check(h.c.server(h.id)->want_nick.empty() && h.sent_line("MONITOR - me"), "then no longer watched");
+    }
+
+    Harness h;
+    h.welcome();
+    h.line(":irc.test 376 me :End of MOTD");
+    h.line(":me!~me@host JOIN #ircpp");
+    h.line(":me!~me@host JOIN #other");
+    const core::SessionId cid = h.chan("#ircpp")->id;
+
+    // shortcodes on send, and the fun commands
+    h.type(cid, "done :tada:");
+    check(h.sent_line("PRIVMSG #ircpp :done \U0001F389"), "what you send has its shortcodes swapped");
+    h.type(cid, "/shrug ok");
+    check(h.sent_line("PRIVMSG #ircpp :ok ¯\\_(ツ)_/¯"), "/shrug");
+    h.c.shortcodes = false;
+    h.type(cid, "raw :tada:");
+    check(h.sent_line("PRIVMSG #ircpp :raw :tada:"), "and not when it's off");
+
+    // the filters
+    h.c.hide_containing = {"buy now", "/^!\\w+/"};
+    auto n = h.chan("#ircpp")->lines.size();
+    h.line(":spam!~s@h PRIVMSG #ircpp :BUY NOW cheap");
+    h.line(":bot!~b@h PRIVMSG #ircpp :!roll 2d6");
+    check(h.chan("#ircpp")->lines.size() == n, "messages with a hidden word or matching a /regex/ aren't shown");
+    h.line(":alice!~a@h PRIVMSG #ircpp :buying now? no");
+    check(h.chan("#ircpp")->lines.size() == n + 1, "others are");
+    h.c.no_highlight_from = {"Bot"};
+    h.line(":bot!~b@h PRIVMSG #ircpp :hey me, roll done");
+    check(!h.chan("#ircpp")->lines.back().highlight, "a nick that never highlights doesn't");
+    h.c.strip_colors = true;
+    h.line(":alice!~a@h PRIVMSG #ircpp :\x03" "04red\x0f text");
+    check(h.chan("#ircpp")->lines.back().text.find("\x03" "04red") == std::string::npos, "colours can be dropped");
+    h.c.strip_colors = false;
+
+    // the smart filter: comings and goings of people who talked lately only
+    h.c.smart_filter = 10;
+    n = h.chan("#ircpp")->lines.size();
+    h.line(":idler!~i@h JOIN #ircpp");
+    h.line(":idler!~i@h PART #ircpp");
+    check(h.chan("#ircpp")->lines.size() == n, "an idler's join and part are hidden");
+    h.line(":alice!~a@h NICK alicia");
+    h.line(":alicia!~a@h PART #ircpp :bye");
+    check(h.chan("#ircpp")->lines.size() == n + 1 && h.chan("#ircpp")->lines.back().ev == core::Ev::part_reason,
+          "someone who talked is shown leaving, even under a new nick");
+    h.c.smart_filter = 0;
+
+    // /seen
+    h.type(cid, "/seen alicia");
+    check(h.last(h.chan("#ircpp")).find("leaving #ircpp") != std::string::npos, "/seen says what they did last");
+
+    // levels: a muted channel never lights up, "every message" notifies
+    h.c.levels = {{core::Client::level_key("Test", "#ircpp"), core::Level::mute}};
+    h.c.focus(cid);   // read: its activity starts over
+    h.c.focus(h.chan("#other")->id);
+    h.line(":carol!~c@h PRIVMSG #ircpp :me: look");
+    check(h.chan("#ircpp")->activity == core::Activity::none && h.chan("#ircpp")->mentions == 0, "a muted channel stays dark");
+    h.c.levels = {{core::Client::level_key("Test", "#ircpp"), core::Level::all}};
+    const auto fx = h.c.on_line(h.id, ":carol!~c@h PRIVMSG #ircpp :anything", h.now);
+    check(std::ranges::any_of(fx, [](const core::Effect& e) { return std::holds_alternative<core::fx::Notify>(e); }),
+          "\"every message\" notifies for every message");
+    h.c.levels.clear();
+
+    // kicked: back in; invited: in
+    h.c.rejoin_after = 5;
+    h.line(":op!~o@h KICK #ircpp me :out");
+    h.sent.clear();
+    h.take(h.c.tick(h.now + 6s));
+    check(h.sent_line("JOIN #ircpp"), "a kick rejoins after the pause");
+    h.c.join_on_invite = true;
+    h.line(":carol!~c@h INVITE me :#secret");
+    check(h.sent_line("JOIN #secret"), "an invite joins");
+
+    // CTCP: your own answers, your VERSION, or nothing
+    h.sent.clear();
+    h.c.version_text = "mine 1.0";
+    h.line(":carol!~c@h PRIVMSG me :\x01VERSION\x01");
+    check(h.sent_line("NOTICE carol :\x01VERSION mine 1.0\x01"), "the VERSION answer is yours to set");
+    h.c.ctcp_replies = {{"FINGER", "nctcp %s FINGER no fingers here"}};
+    h.line(":carol!~c@h PRIVMSG me :\x01" "FINGER\x01");
+    check(h.sent_line("NOTICE carol :\x01" "FINGER no fingers here\x01"), "CTCP Replies answer");
+    h.c.answer_ctcp = false;
+    h.sent.clear();
+    h.line(":carol!~c@h PRIVMSG me :\x01TIME\x01");
+    check(h.sent.empty(), "and with answers off, nothing goes out");
+
+    // away: idle goes away, you come back; private messages hear it once
+    h.c.away_after = 10min;
+    h.c.away_reply = true;
+    h.c.lag_interval = 24h;   // no ping timeout while the clock jumps
+    h.take(h.c.user_active(h.now));
+    h.sent.clear();
+    h.take(h.c.tick(h.now + 11min));
+    check(h.sent_line("AWAY :I'm away from the keyboard"), "idle long enough: away");
+    h.line(":irc.test 306 me :You have been marked as being away");
+    h.line(":dave!~d@h PRIVMSG me :you there?");
+    h.line(":dave!~d@h PRIVMSG me :hello?");
+    check(std::ranges::count_if(h.sent, [](const std::string& l) { return l.starts_with("NOTICE dave :I'm away"); }) == 1,
+          "a private message is answered once");
+    h.sent.clear();
+    h.take(h.c.user_active(h.now + 12min));
+    check(h.sent_line("AWAY"), "and activity brings you back");
+    h.line(":irc.test 305 me :You are no longer marked as being away");
+
+    // the log, and reading it back
+    std::vector<std::string> logged;
+    h.c.on_log = [&](const core::Server&, const core::Session&, const core::Line& l) { logged.push_back(core::log_line(l)); };
+    h.line(":alice!~a@h PRIVMSG #ircpp :to the log");
+    h.line(":alice!~a@h PRIVMSG #ircpp :\x01" "ACTION waves\x01");
+    check(logged.size() == 2 && logged[0].ends_with("\t<alice>\tto the log") && logged[1].ends_with("\t*\talice waves"),
+          "lines go to the log as plain text");
+    const auto back = core::parse_log_line(logged[0], h.c.formats());
+    check(back && back->ev == core::Ev::chan_message && back->nick == "alice" && back->history &&
+          irc::strip_irc(back->text).ends_with("to the log"), "and read back as messages");
+    h.c.backlog = [&](const core::Server&, const core::Session&, const std::vector<core::EventFormat>& f) {
+        std::vector<core::Line> v;
+        for (const auto& l : logged) if (auto x = core::parse_log_line(l, f)) v.push_back(*x);
+        return v;
+    };
+    h.line(":zed!~z@h PRIVMSG me :new query");
+    const core::Session* q = h.chan("zed");
+    check(q && q->lines.size() == 3 && q->lines.front().history, "a conversation opened again starts with its log");
 }
 
 void test_spelling() {
@@ -488,6 +635,7 @@ int main() {
     test_channels();
     test_spelling();
     test_quiet_meta();
+    test_automation();
     test_messages_and_input();
     test_settings();
     test_windows_data();

@@ -21,6 +21,8 @@
 
 #include <ircpp/core/client.hpp>
 #include <ircpp/core/commands.hpp>
+#include <ircpp/core/emoji.hpp>
+#include <ircpp/core/log.hpp>
 #include <ircpp/net/link.hpp>
 #include <ircpp/ui.hpp>
 #include <ircpp/ui/input_edit.hpp>
@@ -85,6 +87,12 @@ struct ClientApp {
             m.settings_file = core::config_dir() / "ircpp.conf";
             if (auto s = core::load_settings(*m.settings_file)) networks::apply_settings(m, *s);
             else std::fprintf(stderr, "ircpp: %s\n", s.error().c_str());
+            // logs: only for real use (not the demo, screenshots or the self-check)
+            std::shared_ptr<Logger> lg = m.logger;
+            m.client.on_log = [lg](const core::Server& srv, const core::Session& s, const core::Line& l) { lg->write(srv, s, l); };
+            m.client.backlog = [lg](const core::Server& srv, const core::Session& s, const std::vector<core::EventFormat>& f) {
+                return lg->tail(srv, s, f);
+            };
         }
         tools::apply_prefs(m);
         m.dark = m.dark || g_startup.dark;
@@ -107,8 +115,10 @@ struct ClientApp {
     static Cmd update(Model& m, M x) {
         // anything typed or pressed in the input box wakes the caret
         if constexpr (std::is_same_v<M, msg::KeyDown> || std::is_same_v<M, msg::Typed> || std::is_same_v<M, msg::Pasted>
-                      || std::is_same_v<M, msg::InputPress> || std::is_same_v<M, msg::InputDrag>)
+                      || std::is_same_v<M, msg::InputPress> || std::is_same_v<M, msg::InputDrag>) {
             wake_caret(m);
+            (void)apply(m, m.client.user_active(now()));   // you're here: back from an automatic away
+        }
         return settle(m, handle(m, std::move(x)));
     }
 
@@ -331,8 +341,9 @@ private:
                 [&](core::fx::Notify& n) {
                     // only while you're looking elsewhere: the line is already in front of you otherwise
                     if ((!m.window_focused || m.notify_when_focused) && m.notifications) (void)desktop::notify(n.title, n.body);
+                    if (!m.window_focused || m.sound_when_focused) (void)desktop::play_sound(m.sound);
                 },
-                [&](core::fx::Beep&) {},
+                [&](core::fx::Beep&) { (void)desktop::play_sound(m.sound); },
             }, e);
         }
         return {};
@@ -426,7 +437,17 @@ private:
             },
         }, n.event);
     }
-    static Cmd handle(Model& m, msg::Second) { return apply(m, m.client.tick(now())); }
+    static Cmd handle(Model& m, msg::Second) {
+        // the computer in use (any app) counts as you being here: auto-away
+        // waits for you to leave the computer, and coming back ends it
+        if (m.client.away_after.count() > 0)
+            if (const auto idle = desktop::idle_seconds()) {
+                if (*idle < m.idle_reported || *idle < 2.0)
+                    (void)apply(m, m.client.user_active(now() - std::chrono::milliseconds{static_cast<long long>(*idle * 1000)}));
+                m.idle_reported = *idle;
+            }
+        return apply(m, m.client.tick(now()));
+    }
     /// Stay online's check said something.
     static Cmd handle(Model& m, msg::BncProbe p) {
         BouncerSetup& b = m.tools.bnc;
@@ -669,6 +690,8 @@ private:
         const TabKind kind = s->kind == core::Kind::server ? TabKind::server
                            : s->kind == core::Kind::query  ? TabKind::dialog : TabKind::channel;
         TabOptions o;
+        o.level = static_cast<int>(m.client.level(*s));
+        o.log = m.logger->on && s->kind != core::Kind::server;
         if (const core::NetworkConfig* n = saved_network(m, s->server)) {
             o.autoconnect = n->autoconnect;
             o.autojoin = std::ranges::any_of(n->autojoin, [&](const std::string& a) {
@@ -967,6 +990,29 @@ private:
             if (l == "Disconnect") return apply(m, m.client.disconnect(s->server, {}, now()));
             if (l == "Clear Text") { m.client.clear(s->id); return {}; }
             if (l == "User Info (WhoIs)") return apply(m, m.client.input(s->id, "/whois " + s->name, now()));
+            // how much this tab may ask for you: kept in the "levels" list
+            if (const auto lv = std::ranges::find(level_labels, std::string_view{l}); lv != level_labels.end()) {
+                const core::Server* srv = m.client.server(s->server);
+                if (srv == nullptr) return {};
+                const std::string key = core::Client::level_key(srv->cfg.name, s->name);
+                constexpr std::array<std::string_view, 4> names{"usual", "all", "mentions", "mute"};
+                auto& lists = m.tools.lists;
+                auto it = std::ranges::find(lists, std::string{"levels"}, &std::pair<std::string, std::vector<std::vector<std::string>>>::first);
+                if (it == lists.end()) { lists.emplace_back("levels", std::vector<std::vector<std::string>>{}); it = lists.end() - 1; }
+                std::erase_if(it->second, [&](const auto& r) { return !r.empty() && r[0] == key; });
+                if (lv != level_labels.begin()) it->second.push_back({key, std::string{names[static_cast<std::size_t>(lv - level_labels.begin())]}});
+                tools::apply_prefs(m);
+                networks::save(m);
+                return {};
+            }
+            if (l == "Open Log") {
+                if (const core::Server* srv = m.client.server(s->server)) {
+                    const auto p = m.logger->path_of(*srv, *s);
+                    if (std::filesystem::exists(p)) (void)desktop::open_folder(p.string());
+                    else tools::message(m, "Log - ircpp", std::format("Nothing has been saved for {} yet. Its log will be {}", s->name, p.string()));
+                }
+                return {};
+            }
             if (core::NetworkConfig* nc = saved_network(m, s->server)) {
                 if (l == "Connect on Startup") { nc->autoconnect = !nc->autoconnect; networks::save(m); }
                 if (l == "Join on Connect") {
@@ -1052,6 +1098,26 @@ private:
         }
         if (!rest.empty()) lines.emplace_back(rest);
         lines.front().insert(0, m.win.sess.input.text);
+        std::erase_if(lines, [](const std::string& l) { return l.empty(); });
+        // keep it in the box as one line, or ask first when it's long
+        const auto as_one = [&] {
+            std::string one;
+            for (const std::string& l : lines) one += (one.empty() ? "" : " ") + l;
+            edit::clear(m.win.sess.input);
+            edit::insert(m.win.sess.input, one);
+            after_edit(m);
+        };
+        if (m.paste_mode == 2) { as_one(); return {}; }
+        if (m.paste_mode == 0 && static_cast<int>(lines.size()) > m.paste_max) {
+            m.paste_lines = std::move(lines);
+            m.paste_to = m.client.focused();
+            edit::clear(m.win.sess.input);
+            after_edit(m);
+            const core::Session* s = m.client.session(m.paste_to);
+            tools::message(m, "Paste - ircpp", std::format("Send these {} lines to {}, one message each?", m.paste_lines.size(),
+                                                           s ? s->name : std::string{"this tab"}));
+            return {};
+        }
         edit::clear(m.win.sess.input);
         Cmd out;
         for (const std::string& l : lines)
@@ -1110,18 +1176,36 @@ private:
 
     static void complete(Model& m) {
         std::vector<std::string> names;
+        const InputState& in = m.win.sess.input;
+        const int at = in.caret_at();
+        const std::string word = in.text.substr(static_cast<std::size_t>(edit::prev_word(in.text, at)),
+                                                static_cast<std::size_t>(at - edit::prev_word(in.text, at)));
+        // :sho -> :shortcodes: (when they're on)
+        if (m.client.shortcodes && word.starts_with(':') && word.size() > 1 && !m.completion.active()) {
+            names = core::shortcodes_starting(word.substr(1));
+            edit::complete(m.win.sess.input, m.completion, names, m.nick_suffix);
+            return;
+        }
         if (const core::Session* s = m.client.session(m.client.focused())) {
             if (s->kind == core::Kind::query) names.push_back(s->name);
-            for (const core::Member& mb : s->members) names.push_back(mb.nick);
+            // who talked last comes first: the one you're answering
+            for (auto it = s->lines.rbegin(); it != s->lines.rend() && names.size() < 40; ++it)
+                if ((core::is_talk(it->ev) || core::is_action(it->ev)) && !it->nick.empty() && !std::ranges::contains(names, it->nick) &&
+                    std::ranges::any_of(s->members, [&](const core::Member& mb) { return mb.nick == it->nick; }))
+                    names.push_back(it->nick);
+            for (const core::Member& mb : s->members) if (!std::ranges::contains(names, mb.nick)) names.push_back(mb.nick);
         }
         for (const core::Session& s : m.client.sessions())
             if (s.kind == core::Kind::channel) names.push_back(s.name);
-        if (m.win.sess.input.text.starts_with('/'))
-            for (const char* c : {"/away", "/back", "/ban", "/clear", "/close", "/ctcp", "/deop", "/devoice", "/echo", "/help",
-                                  "/invite", "/join", "/kick", "/list", "/me", "/mode", "/msg", "/names", "/nick", "/notice",
-                                  "/op", "/part", "/query", "/quit", "/quote", "/reconnect", "/server", "/topic", "/voice", "/whois"})
-                names.emplace_back(c);
-        edit::complete(m.win.sess.input, m.completion, names);
+        if (in.text.starts_with('/')) {
+            std::vector<std::string> cmds;
+            for (const core::CommandInfo& c : core::commands) cmds.push_back("/" + std::string{c.name});
+            for (const auto& r : tools::list_rows(m, "commands"))
+                if (!r.empty() && !r[0].empty()) cmds.push_back("/" + networks::lower(r[0]));
+            std::ranges::sort(cmds);
+            names.insert(names.end(), cmds.begin(), cmds.end());
+        }
+        edit::complete(m.win.sess.input, m.completion, names, m.nick_suffix);
     }
 
     // ── scrolling, panes, selection ────────────────────────────────────
@@ -2087,7 +2171,13 @@ int self_check(AppConfig cfg) {
                                    mm.client.highlight_words.size()) + std::format("|{}|{}|{}|{}", mm.client.send_typing, mm.client.fetch_history,
                                                                        mm.synced.fold_meta, mm.client.quiet_meta)
                      + std::format("|{}|{}|{}|{}|{}|{}|{}", mm.prefs.caret_shape, mm.prefs.caret_blink, mm.prefs.input_flush,
-                                   mm.prefs.input_nick, mm.spell_on, mm.spell_lang, mm.prefs.group_gap);
+                                   mm.prefs.input_nick, mm.spell_on, mm.spell_lang, mm.prefs.group_gap)
+                     + std::format("|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", mm.prefs.stamp_format, mm.smart_minutes, mm.client.strip_colors,
+                                   mm.client.shortcodes, mm.nick_suffix, mm.paste_mode, mm.paste_max, mm.sound, mm.sound_when_focused,
+                                   mm.client.away_after.count())
+                     + std::format("|{}|{}|{}|{}|{}|{}|{}|{}|{}", mm.client.away_reply, mm.client.rejoin_after, mm.client.join_on_invite,
+                                   mm.client.regain_nick, mm.client.answer_ctcp, mm.logger->on, mm.logger->server_tabs,
+                                   mm.logger->backlog, mm.client.smart_filter);
             };
             int cat = 0, dead = 0;
             for (const auto& [group, pages] : pref_categories())
@@ -2291,6 +2381,53 @@ int self_check(AppConfig cfg) {
         const auto uc = tools::user_command(M(), "/j #ircpp-test");
         ok(uc && uc->size() == 1 && uc->front() == "/join #ircpp-test", "a user command expands (J = join &2)");
         ok(tools::auto_replace(M(), "teh cat") == "the cat", "Auto Replace swaps typed words");
+
+        // a long paste asks first; Cancel drops it, "As One Line" keeps it in the box
+        {
+            // the log on disk: written, then read back (in a folder of its own)
+            const auto dir = std::filesystem::temp_directory_path() / std::format("ircpp-selfcheck-{}", ::getpid());
+            Logger lg;
+            lg.set_folder(dir.string());
+            const core::Session* s = M().client.session(M().client.focused());
+            const core::Server* srv = s ? M().client.server(s->server) : nullptr;
+            if (s != nullptr && srv != nullptr) {
+                core::Line l{.at = core::Clock::now(), .ev = core::Ev::chan_message,
+                             .text = core::format_event(M().client.formats()[static_cast<std::size_t>(core::Ev::chan_message)].format, {"alice", "to disk", "@"})};
+                lg.write(*srv, *s, l);
+                lg.write(*srv, *s, l);
+                const auto back = lg.tail(*srv, *s, M().client.formats());
+                ok(back.size() == 2 && back[0].nick == "alice" && irc::strip_irc(back[0].text).ends_with("to disk"),
+                   "a log is written to disk and read back");
+            }
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+        app.send(msg::Pasted{"one\ntwo\nthree\nfour\nfive"});
+        ok(M().paste_lines.size() == 5 && tools::is_open(M(), Tool::message), "a five-line paste asks before sending");
+        app.send(msg::ToolHit{Tool::message, tools::on_button, 0, 1});
+        ok(M().paste_lines.empty() && !tools::is_open(M(), Tool::message) && M().win.sess.input.text.empty(), "Cancel drops it");
+        app.send(msg::Pasted{"one\ntwo\nthree\nfour"});
+        app.send(msg::ToolHit{Tool::message, tools::on_button, 1, 1});
+        ok(M().win.sess.input.text == "one two three four", "As One Line keeps it in the box");
+        app.press_key(Key::u, Mods{.ctrl = true});
+        // Tab completes :shortcodes:
+        app.send(msg::Typed{":rock"});
+        app.press_key(Key::tab, Mods{});
+        ok(M().win.sess.input.text == ":rocket: ", "Tab completes a :shortcode:");
+        app.press_key(Key::u, Mods{.ctrl = true});
+        // the Your Commands page opens the lists that used to be scripts
+        app.send(msg::OpenTool{Tool::preferences});
+        {
+            int cat = 0, page = -1;
+            for (const auto& [group, pages] : pref_categories()) for (const auto& p : pages) { if (p == "Your Commands") page = cat; ++cat; }
+            app.send(msg::ToolHit{Tool::preferences, tools::on_cat, page, 1});
+            const auto rows = pref_rows(M().tools.prefs);
+            int row = -1;
+            for (std::size_t r = 0; r < rows.size(); ++r) if (rows[r].label == "CTCP answers") row = static_cast<int>(r);
+            app.send(msg::ToolHit{Tool::preferences, tools::on_pref, row, 1});
+            ok(tools::is_open(M(), Tool::edit_list) && M().tools.el_which == "ctcpreply", "a Settings button opens its list (CTCP answers)");
+        }
+        for (Tool t : std::vector<Tool>{M().tools.open}) app.send(msg::CloseTool{t});
 
         // the "/" list: more than nine commands scroll with the keys and the wheel
         app.press_key(Key::u, Mods{.ctrl = true});

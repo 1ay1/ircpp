@@ -65,11 +65,18 @@ namespace detail {
     localtime_r(&tt, &tm);
     return tm;
 }
+/// The chat's time format (Settings → Appearance → Timestamp format).
+[[nodiscard]] inline std::string& stamp_format() {
+    static std::string f = "%H:%M ";
+    return f;
+}
 [[nodiscard]] inline std::string stamp(core::Time t) {
     const std::tm tm = local(t);
-    char buf[16];
-    std::strftime(buf, sizeof buf, "%H:%M ", &tm);
-    return buf;
+    char buf[24];
+    if (std::strftime(buf, sizeof buf, stamp_format().c_str(), &tm) == 0) return {};
+    std::string s = buf;
+    if (s.starts_with('0') && stamp_format().starts_with("%I")) s.erase(0, 1);   // "1:45 PM", not "01:45 PM"
+    return s;
 }
 [[nodiscard]] inline int day_of(core::Time t) {
     const std::tm tm = local(t);

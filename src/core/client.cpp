@@ -2,6 +2,8 @@
 
 #include <ircpp/core/client.hpp>
 
+#include <ircpp/core/emoji.hpp>
+#include <ircpp/core/log.hpp>
 #include <ircpp/irc/ctcp.hpp>
 #include <ircpp/irc/format.hpp>
 #include <ircpp/irc/numeric.hpp>
@@ -297,7 +299,16 @@ Session& Client::open(Server& srv, Kind kind, std::string_view name) {
         while (at != sessions_.end() && at->server == srv.id) ++at;
     }
     ++rev_;
-    return *sessions_.insert(at, std::move(s));
+    Session& made = *sessions_.insert(at, std::move(s));
+    // a channel or query opened again starts with its last lines from the log,
+    // unless the server is about to send what was said (chathistory)
+    const bool server_history = fetch_history && (srv.has_cap("chathistory") || srv.has_cap("draft/chathistory"));
+    if (kind != Kind::server && backlog && !server_history) {
+        made.lines = backlog(srv, made, formats_);
+        for (Line& l : made.lines) l.history = true;
+        if (!made.lines.empty()) made.marker = made.lines.size();
+    }
+    return made;
 }
 
 Session& Client::server_tab(Server& srv) {
@@ -323,7 +334,9 @@ void Client::print(Session& s, Ev ev, std::vector<std::string> args, Time at, Ac
     const EventFormat& f = formats_[static_cast<std::size_t>(ev)];
     if (f.format.empty()) return;   // an emptied format silences the event
     if (!muted.empty() && std::ranges::contains(muted, ev)) return;
-    Line line{at, ev, format_event(f.format, args), hilight};
+    const Server* srv = server(s.server);
+    if (smart_filter > 0 && !history_ && srv != nullptr && smart_hidden(*srv, s, ev, args, at)) return;
+    Line line{.at = at, .ev = ev, .text = format_event(f.format, args), .highlight = hilight};
     if (current_ != nullptr) {
         // what the message carried: its id, who, what it answers, a bot's mark
         if (const auto id = current_->tag("msgid")) line.msgid = *id;
@@ -332,11 +345,20 @@ void Client::print(Session& s, Ev ev, std::vector<std::string> args, Time at, Ac
         else if (const auto r2 = current_->tag("+reply")) line.reply_to = *r2;
         line.bot = current_->tag("bot").has_value() || current_->tag("draft/bot").has_value();
     }
+    // who said it, also for what you send (no message is being handled then)
+    if ((is_talk(ev) || is_action(ev)) && line.nick.empty() && !args.empty()) line.nick = irc::strip_irc(args[0]);
     if (is_meta(ev)) {
         // who it was about, and what changed, for a folded summary
         if (!args.empty()) line.nick = args[0];
         if ((ev == Ev::change_nick || ev == Ev::chan_mode) && args.size() > 1) line.arg = args[1];
         if (quiet_meta) act = Activity::none;
+    }
+    // the conversation's own level: muted never lights up, mentions-only
+    // lights up for mentions
+    switch (level(s)) {
+        case Level::mute: act = Activity::none; break;
+        case Level::mentions: if (!hilight) act = std::min(act, Activity::data); break;
+        default: break;
     }
     if (history_) {
         // a CHATHISTORY batch: kept aside, merged in order when it ends
@@ -345,6 +367,7 @@ void Client::print(Session& s, Ev ev, std::vector<std::string> args, Time at, Ac
         return;
     }
     s.lines.push_back(std::move(line));
+    if (on_log && srv != nullptr) on_log(*srv, s, s.lines.back());
     if (s.lines.size() > scrollback) {
         const std::size_t drop = s.lines.size() - scrollback;
         s.lines.erase(s.lines.begin(), s.lines.begin() + static_cast<std::ptrdiff_t>(drop));
@@ -353,7 +376,7 @@ void Client::print(Session& s, Ev ev, std::vector<std::string> args, Time at, Ac
     if (s.id != focused_) {
         s.activity = std::max(s.activity, act);
         if (act >= Activity::message) ++s.unread;
-        if (hilight) ++s.mentions;
+        if (hilight && act != Activity::none) ++s.mentions;
     }
     touch(s);
 }
@@ -614,6 +637,133 @@ void Client::log_mention(const Server& srv, std::string_view where, std::string_
     ++rev_;
 }
 
+// ── what people used to write scripts for ───────────────────────────────
+
+std::string Client::level_key(std::string_view network, std::string_view name) {
+    return lower_ascii(network) + "/" + lower_ascii(name);
+}
+
+Level Client::level(const Session& s) const {
+    if (levels.empty() || s.kind == Kind::server) return Level::usual;
+    const Server* srv = server(s.server);
+    if (srv == nullptr) return Level::usual;
+    const std::string key = level_key(srv->cfg.name, s.name);
+    for (const auto& [k, v] : levels) if (k == key) return v;
+    return Level::usual;
+}
+
+Effects Client::user_active(Time now) {
+    Effects out;
+    if (now > last_active_) last_active_ = now;
+    for (Server& srv : servers_)
+        if (srv.auto_away) {
+            srv.auto_away = false;
+            if (srv.online()) out.push_back(fx::Send{srv.id, "AWAY"});
+        }
+    return out;
+}
+
+const Client::Seen* Client::last_seen(ServerId id, std::string_view nick) const {
+    const Server* srv = server(id);
+    if (srv == nullptr) return nullptr;
+    const auto it = seen_.find(std::format("{} {}", static_cast<std::uint32_t>(id), srv->isupport.casemap.lower(nick)));
+    return it == seen_.end() ? nullptr : &it->second;
+}
+
+void Client::saw(const Server& srv, std::string_view nick, std::string what, Time at) {
+    if (nick.empty() || history_) return;
+    if (seen_.size() > 20000) seen_.clear();   // a crude bound: a busy day on a big network
+    seen_[std::format("{} {}", static_cast<std::uint32_t>(srv.id), srv.isupport.casemap.lower(nick))] = {at, std::move(what)};
+}
+
+void Client::spoke(const Server& srv, std::string_view chan, std::string_view nick, Time at) {
+    if (spoke_.size() > 20000)
+        std::erase_if(spoke_, [&](const auto& kv) { return at - kv.second > std::chrono::minutes{std::max(smart_filter, 60)}; });
+    spoke_[std::format("{} {} {}", static_cast<std::uint32_t>(srv.id), srv.isupport.casemap.lower(chan), srv.isupport.casemap.lower(nick))] = at;
+}
+
+/// The smart filter: someone coming, going or renaming is only news if they
+/// talked lately (a channel's own idlers and netsplits stay quiet).
+bool Client::smart_hidden(const Server& srv, const Session& s, Ev ev, const std::vector<std::string>& args, Time at) const {
+    if (s.kind != Kind::channel || args.empty()) return false;
+    if (ev != Ev::join && ev != Ev::part && ev != Ev::part_reason && ev != Ev::quit && ev != Ev::change_nick) return false;
+    const std::string nick = irc::strip_irc(args[0]);
+    const auto talked = [&](std::string_view who) {
+        const auto it = spoke_.find(std::format("{} {} {}", static_cast<std::uint32_t>(srv.id), srv.isupport.casemap.lower(s.name),
+                                                srv.isupport.casemap.lower(who)));
+        return it != spoke_.end() && at - it->second <= std::chrono::minutes{smart_filter};
+    };
+    return !talked(nick);
+}
+
+bool Client::hidden_text(std::string_view text) const {
+    if (hide_containing.empty()) return false;
+    if (hide_key_ != hide_containing) {
+        hide_key_ = hide_containing;
+        hide_re_.clear();
+        for (const std::string& h : hide_containing) {
+            const bool re = h.size() > 2 && h.front() == '/' && h.back() == '/';
+            std::string pat = re ? h.substr(1, h.size() - 2) : std::string{};
+            if (!re)   // a plain word or phrase, case blind
+                for (const char c : h) {
+                    if (std::string_view{"\\^$.|?*+()[]{}"}.find(c) != std::string_view::npos) pat += '\\';
+                    pat += c;
+                }
+            try {
+                hide_re_.emplace_back(pat, std::regex::icase | std::regex::ECMAScript | std::regex::optimize);
+            } catch (const std::regex_error&) {}
+        }
+    }
+    const std::string plain = irc::strip_irc(text);
+    return std::ranges::any_of(hide_re_, [&](const std::regex& r) { return std::regex_search(plain, r); });
+}
+
+bool Client::never_highlights(const Server& srv, std::string_view nick) const {
+    return std::ranges::any_of(no_highlight_from, [&](const std::string& n) { return srv.isupport.casemap.equal(n, nick); });
+}
+
+/// The end of the MOTD: registration is really done, ISUPPORT is known, so
+/// friends (and the nick you couldn't have) are watched the best way the
+/// server offers.
+void Client::after_motd(Server& srv, Effects& out, Time now) {
+    if (srv.watched) return;
+    srv.watched = true;
+    watch_friends(srv, out, now);
+    if (!srv.want_nick.empty() && srv.isupport.raw.contains("MONITOR"))
+        out.push_back(fx::Send{srv.id, "MONITOR + " + srv.want_nick});
+}
+
+void Client::answer_ctcp_request(In& in, std::string_view command, std::string_view args) {
+    const std::string& nick = in.m.source.nick;
+    // your own answers first: they may replace the built-in ones
+    for (const auto& [req, cmd] : ctcp_replies) {
+        if (lower_ascii(req) != lower_ascii(command) || cmd.empty()) continue;
+        std::string line;
+        for (std::size_t i = 0; i < cmd.size(); ++i) {
+            if (cmd[i] == '%' && i + 1 < cmd.size()) {
+                const char k = cmd[++i];
+                if (k == 's') line += nick;
+                else if (k == 'd') line += std::string{command} + (args.empty() ? "" : " " + std::string{args});
+                else if (k == 't') line += when(in.at);
+                else if (k == '%') line += '%';
+                else { line += '%'; line += k; }
+            } else line += cmd[i];
+        }
+        internal_ = true;
+        for (auto e : input(in.srv.tab, line.starts_with('/') ? line : "/" + line, in.at)) in.out.push_back(std::move(e));
+        internal_ = false;
+        return;
+    }
+    if (!answer_ctcp) return;
+    const auto reply = [&](std::string_view what, std::string_view text) {
+        send(in, std::format("NOTICE {} :{}", nick, irc::make_ctcp(what, text)));
+    };
+    if (command == "VERSION") reply("VERSION", version_text.empty() ? version_reply : std::string_view{version_text});
+    else if (command == "PING") reply("PING", args);
+    else if (command == "TIME") reply("TIME", when(Clock::now()));
+    else if (command == "CLIENTINFO") reply("CLIENTINFO", "ACTION CLIENTINFO PING TIME VERSION");
+}
+
 Effects Client::close(SessionId id, Time now) {
     Session* s = session_mut(id);
     if (s == nullptr) return {};
@@ -647,6 +797,23 @@ Effects Client::tick(Time now) {
     // typing notices expire
     for (Session& s : sessions_)
         if (std::erase_if(s.typing, [&](const auto& t) { return t.second <= now; }) > 0) touch(s);
+    // auto-away: gone long enough, on every network you're on (and not away already)
+    if (last_active_ == Time{}) last_active_ = now;
+    const bool idle = away_after.count() > 0 && now - last_active_ >= away_after;
+    for (Server& srv : servers_) {
+        if (!srv.online()) continue;
+        if (idle && !srv.away && !srv.auto_away) {
+            srv.auto_away = true;
+            srv.away_reason = away_message;
+            out.push_back(fx::Send{srv.id, "AWAY :" + (away_message.empty() ? std::string{"away"} : away_message)});
+        }
+        // kicked a while ago: back in
+        for (auto it = srv.rejoins.begin(); it != srv.rejoins.end();)
+            if (now >= it->second) { out.push_back(fx::Send{srv.id, it->first}); it = srv.rejoins.erase(it); }
+            else ++it;
+        // a server that never ended its MOTD: watch friends anyway
+        if (!srv.watched && srv.registered_at && now - *srv.registered_at > std::chrono::seconds{15}) after_motd(srv, out, now);
+    }
     for (Server& srv : servers_) {
         if (!srv.online()) continue;
         if (srv.ping_sent && now - *srv.ping_sent > lag_interval * 4) {
@@ -660,10 +827,12 @@ Effects Client::tick(Time now) {
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
             out.push_back(fx::Send{srv.id, std::format("PING :LAG{}", ms)});
         }
-        // friends, where the server can't MONITOR: ask once a minute
-        if (!friends.empty() && !srv.isupport.raw.contains("MONITOR") && (!srv.ison_sent || now - *srv.ison_sent > std::chrono::seconds{60})) {
+        // friends (and the nick you want back), where the server can't MONITOR: ask once a minute
+        if ((!friends.empty() || !srv.want_nick.empty()) && !srv.isupport.raw.contains("MONITOR") &&
+            (!srv.ison_sent || now - *srv.ison_sent > std::chrono::seconds{60})) {
             std::string list;
             for (const std::string& f : friends) list += (list.empty() ? "" : " ") + f;
+            if (!srv.want_nick.empty()) list += (list.empty() ? "" : " ") + srv.want_nick;
             srv.ison_sent = now;
             out.push_back(fx::Send{srv.id, "ISON " + list});
         }
@@ -798,15 +967,25 @@ void Client::registered(In& in) {
     srv.nick = in.m.param(0);
     srv.name = in.m.source.nick;
     srv.ping_sent.reset();
+    srv.registered_at = in.at;
+    srv.watched = false;
+    srv.auto_away = false;
+    srv.away_replied.clear();
+    // in under another nick: watch for yours to free up
+    srv.want_nick = regain_nick && !srv.cfg.nick.empty() && !srv.isupport.casemap.equal(srv.nick, srv.cfg.nick) ? srv.cfg.nick : std::string{};
     print_server(srv, in.m.trailing(), in.at);
-    watch_friends(srv, in.out, in.at);
+    // friends are watched at the end of the MOTD (ISUPPORT says MONITOR by then)
     // private conversations with something new since we left (soju, Ergo): open and fetch them
     if (fetch_history && (srv.has_cap("chathistory") || srv.has_cap("draft/chathistory")) && srv.has_cap("batch")) {
         const Time since = srv.left_at.value_or(in.at - std::chrono::hours{24});
         send(in, std::format("CHATHISTORY TARGETS timestamp={} timestamp={} 50", format_server_time(since), format_server_time(in.at)));
     }
-    for (const std::string& cmd : srv.cfg.commands)
-        for (auto e : input(srv.tab, cmd.starts_with('/') ? cmd : "/" + cmd, in.at)) in.out.push_back(std::move(e));
+    {
+        internal_ = true;   // not you typing: no "back from away"
+        for (const std::string& cmd : srv.cfg.commands)
+            for (auto e : input(srv.tab, cmd.starts_with('/') ? cmd : "/" + cmd, in.at)) in.out.push_back(std::move(e));
+        internal_ = false;
+    }
     // autojoin: channels with keys first, as JOIN wants them paired
     std::vector<std::pair<std::string, std::string>> chans;
     for (const std::string& a : srv.cfg.autojoin) {
@@ -861,56 +1040,75 @@ void Client::on_privmsg(In& in) {
             ++rev_;
             return;
         }
+        // the filters: words you never want to read
+        if (!is_ctcp && hidden_text(text)) { ++rev_; return; }
         grab(text);
+        if (to_channel) spoke(srv, target, nick, in.at);
+        saw(srv, nick, to_channel ? std::format("talking in {}", target) : std::string{"talking to you"}, in.at);
     }
+    // others' colours, unless you want them
+    const auto clean = [&](std::string_view t) { return strip_colors && !in.from_me() ? irc::strip_irc(t) : std::string{t}; };
+    // whether a highlight here asks for you, and a plain message too (the tab's level)
+    const auto loud = [&](const Session& s, bool hl) {
+        const Level lv = level(s);
+        return !history_ && lv != Level::mute && (hl || lv == Level::all);
+    };
 
     if (const auto ctcp = irc::parse_ctcp(text)) {
         if (ctcp->command == "ACTION") {
+            const std::string act = clean(ctcp->args);
             if (to_channel) {
                 Session& s = open(srv, Kind::channel, target);
-                const bool hl = !in.from_me() && mentions(srv, ctcp->args);
+                const bool hl = !in.from_me() && !never_highlights(srv, nick) && mentions(srv, act);
                 const Member* mb = member(s, nick, srv);
                 print(s, in.from_me() ? Ev::your_action : hl ? Ev::chan_action_hilight : Ev::chan_action,
-                      {in.from_me() || hl ? nick : shown_nick(nick), ctcp->args, mb && mb->top() ? std::string(1, mb->top()) : ""}, in.at,
+                      {in.from_me() || hl ? nick : shown_nick(nick), act, mb && mb->top() ? std::string(1, mb->top()) : ""}, in.at,
                       hl ? Activity::highlight : Activity::message, hl);
-                if (hl) in.out.push_back(fx::Notify{std::format("{} on {}", nick, target), "* " + nick + " " + ctcp->args});
-                if (hl) log_mention(srv, target, nick, "* " + nick + " " + ctcp->args, in.at);
+                if (!in.from_me() && loud(s, hl)) in.out.push_back(fx::Notify{std::format("{} on {}", nick, target), "* " + nick + " " + act});
+                if (hl && !history_) log_mention(srv, target, nick, "* " + nick + " " + act, in.at);
             } else {
                 Session& q = open(srv, Kind::query, in.from_me() ? target : std::string_view{nick});
-                print(q, in.from_me() ? Ev::your_action : Ev::private_action, {in.from_me() ? nick : shown_nick(nick), ctcp->args},
+                print(q, in.from_me() ? Ev::your_action : Ev::private_action, {in.from_me() ? nick : shown_nick(nick), act},
                       in.at, Activity::highlight, !in.from_me());
             }
             return;
         }
         if (in.from_me()) return;
-        // answer the well-known requests, quietly report the rest
-        if (ctcp->command == "VERSION") send(in, std::format("NOTICE {} :{}", nick, irc::make_ctcp("VERSION", version_reply)));
-        else if (ctcp->command == "PING") send(in, std::format("NOTICE {} :{}", nick, irc::make_ctcp("PING", ctcp->args)));
-        else if (ctcp->command == "TIME") send(in, std::format("NOTICE {} :{}", nick, irc::make_ctcp("TIME", when(Clock::now()))));
-        else if (ctcp->command == "CLIENTINFO") send(in, std::format("NOTICE {} :{}", nick, irc::make_ctcp("CLIENTINFO", "ACTION CLIENTINFO PING TIME VERSION")));
+        // answer the well-known requests (and your own), quietly report them all
+        answer_ctcp_request(in, ctcp->command, ctcp->args);
         print(front(srv), Ev::ctcp_generic, {ctcp->command, nick}, in.at);
         return;
     }
 
+    const std::string body = clean(text);
     if (to_channel) {
         Session& s = open(srv, Kind::channel, target);
         const bool me = in.from_me();
-        const bool hl = !me && mentions(srv, text);
+        const bool hl = !me && !never_highlights(srv, nick) && mentions(srv, body);
         const Member* mb = member(s, nick, srv);
         const std::string mode = mb && mb->top() ? std::string(1, mb->top()) : "";
         print(s, me ? Ev::your_message : hl ? Ev::chan_msg_hilight : Ev::chan_message,
-              {me || hl ? nick : shown_nick(nick), std::string{text}, mode},
+              {me || hl ? nick : shown_nick(nick), body, mode},
               in.at, hl ? Activity::highlight : Activity::message, hl);
-        if (hl) in.out.push_back(fx::Notify{std::format("{} on {}", nick, target), std::string{text}});
-        if (hl && !history_) log_mention(srv, target, nick, text, in.at);
+        if (!me && loud(s, hl)) in.out.push_back(fx::Notify{std::format("{} on {}", nick, target), body});
+        if (hl && !history_) log_mention(srv, target, nick, body, in.at);
     } else if (in.from_me()) {
         Session& q = open(srv, Kind::query, target);   // a message we sent from elsewhere
-        print(q, Ev::your_message, {nick, std::string{text}, ""}, in.at);
+        print(q, Ev::your_message, {nick, body, ""}, in.at);
     } else {
         Session& q = open(srv, Kind::query, nick);
-        print(q, Ev::private_message, {shown_nick(nick), std::string{text}}, in.at, Activity::highlight, !history_);
-        in.out.push_back(fx::Notify{nick, std::string{text}});
-        if (!history_) log_mention(srv, nick, nick, text, in.at);
+        print(q, Ev::private_message, {shown_nick(nick), body}, in.at, Activity::highlight, !history_);
+        if (loud(q, true)) in.out.push_back(fx::Notify{nick, body});
+        if (!history_) log_mention(srv, nick, nick, body, in.at);
+        // away: say so, once to each person, until you're back
+        if (away_reply && srv.away && !history_ && !never_highlights(srv, nick)) {
+            const std::string who = srv.isupport.casemap.lower(nick);
+            if (!std::ranges::contains(srv.away_replied, who)) {
+                srv.away_replied.push_back(who);
+                send(in, std::format("NOTICE {} :I'm away{}{} (automatic reply)", nick, srv.away_reason.empty() ? "" : ": ",
+                                     srv.away_reason));
+            }
+        }
     }
     // a message ends its sender's typing
     if (Session* s = find_mut(srv.id, to_channel ? target : std::string_view{in.from_me() ? target : std::string_view{nick}}))
@@ -932,18 +1130,20 @@ void Client::on_notice(In& in) {
         ++rev_;
         return;
     }
+    if (!irc::parse_ctcp(text) && hidden_text(text)) { ++rev_; return; }
+    const std::string body_s = strip_colors ? irc::strip_irc(text) : std::string{text};
     grab(text);
     if (const auto ctcp = irc::parse_ctcp(text)) {
         print(front(srv), Ev::generic, {"\x03" "26--\x0f", std::format("CTCP {} reply from {}: {}", ctcp->command, from, ctcp->args)}, in.at);
         return;
     }
     if (srv.isupport.is_channel(target)) {
-        if (Session* s = find_mut(srv.id, target)) print(*s, Ev::chan_notice, {from, std::string{target}, std::string{text}}, in.at, Activity::message);
+        if (Session* s = find_mut(srv.id, target)) print(*s, Ev::chan_notice, {from, std::string{target}, body_s}, in.at, Activity::message);
         return;
     }
     // a private notice: where you are looking (or its query, if one is open)
     Session* q = find_mut(srv.id, from);
-    print(q ? *q : front(srv), Ev::notice, {from, std::string{text}}, in.at, Activity::message);
+    print(q ? *q : front(srv), Ev::notice, {from, body_s}, in.at, Activity::message);
 }
 
 void Client::on_join(In& in) {
@@ -976,6 +1176,7 @@ void Client::on_join(In& in) {
         s->members.push_back(std::move(mb));
         sort_members(srv, *s);
     }
+    saw(srv, nick, "joining " + chan, in.at);
     print(*s, Ev::join, {nick, chan, in.m.source.userhost(), std::string{in.m.param(1)}}, in.at);
 }
 
@@ -994,6 +1195,7 @@ void Client::on_part(In& in) {
     }
     std::erase_if(s->members, [&](const Member& m) { return srv.isupport.casemap.equal(m.nick, in.m.source.nick); });
     ++s->members_rev;
+    saw(srv, in.m.source.nick, reason.empty() ? "leaving " + chan : std::format("leaving {} ({})", chan, reason), in.at);
     if (reason.empty()) print(*s, Ev::part, {in.m.source.nick, in.m.source.userhost(), chan}, in.at);
     else print(*s, Ev::part_reason, {in.m.source.nick, in.m.source.userhost(), chan, reason}, in.at);
 }
@@ -1002,6 +1204,9 @@ void Client::on_quit(In& in) {
     Server& srv = in.srv;
     const std::string& nick = in.m.source.nick;
     const std::string reason{in.m.trailing()};
+    saw(srv, nick, reason.empty() ? std::string{"quitting"} : std::format("quitting ({})", reason), in.at);
+    // the nick you wanted is free
+    if (!srv.want_nick.empty() && srv.isupport.casemap.equal(nick, srv.want_nick)) send(in, "NICK " + srv.want_nick);
     for (Session& s : sessions_) {
         if (s.server != srv.id) continue;
         const bool was_here = std::erase_if(s.members, [&](const Member& m) { return srv.isupport.casemap.equal(m.nick, nick); }) > 0;
@@ -1022,6 +1227,15 @@ void Client::on_kick(In& in) {
         s->members.clear();
         ++s->members_rev;
         print(*s, Ev::you_kicked, {victim, victim, chan, in.m.source.nick, reason}, in.at, Activity::highlight, true);
+        // back in, at once or after a pause (with the channel's key, if you keep one)
+        if (rejoin_after >= 0) {
+            std::string key;
+            for (const std::string& a : srv.cfg.autojoin)
+                if (const auto [n, k] = word(a); srv.isupport.casemap.equal(n, chan)) key = k;
+            const std::string join = key.empty() ? "JOIN " + chan : std::format("JOIN {} {}", chan, key);
+            if (rejoin_after == 0) send(in, join);
+            else srv.rejoins.emplace_back(join, in.at + std::chrono::seconds{rejoin_after});
+        }
         return;
     }
     std::erase_if(s->members, [&](const Member& m) { return srv.isupport.casemap.equal(m.nick, victim); });
@@ -1036,6 +1250,22 @@ void Client::on_nick(In& in) {
     if (me) {
         srv.nick = now;
         print(server_tab(srv), Ev::your_nick_change, {old, now}, in.at);
+        // got the one we wanted: stop watching for it
+        if (!srv.want_nick.empty() && srv.isupport.casemap.equal(now, srv.want_nick)) {
+            if (srv.isupport.raw.contains("MONITOR") && !std::ranges::any_of(friends, [&](const std::string& f) { return srv.isupport.casemap.equal(f, now); }))
+                send(in, "MONITOR - " + srv.want_nick);
+            srv.want_nick.clear();
+        }
+    } else {
+        saw(srv, old, "changing nick to " + now, in.at);
+        saw(srv, now, "changing nick from " + old, in.at);
+        if (!srv.want_nick.empty() && srv.isupport.casemap.equal(old, srv.want_nick)) send(in, "NICK " + srv.want_nick);
+        // the smart filter follows a nick change
+        const std::string head = std::format("{} ", static_cast<std::uint32_t>(srv.id)), suffix = " " + srv.isupport.casemap.lower(old);
+        std::vector<std::pair<std::string, Time>> moved;
+        for (const auto& [k, t] : spoke_)
+            if (k.starts_with(head) && k.ends_with(suffix)) moved.emplace_back(k.substr(0, k.size() - suffix.size()), t);
+        for (const auto& [k, t] : moved) spoke_[k + " " + srv.isupport.casemap.lower(now)] = t;
     }
     for (Session& s : sessions_) {
         if (s.server != srv.id) continue;
@@ -1134,6 +1364,7 @@ void Client::on_invite(In& in) {
     if (!in.is_me(in.m.param(0))) return;   // invite-notify about someone else
     if (ignoring(in.srv, in.m.source, Ignore::invite)) { ++ignored.invite; ++rev_; return; }
     print(front(in.srv), Ev::invited, {std::string{in.m.param(1)}, in.m.source.nick, in.srv.name}, in.at, Activity::highlight, true);
+    if (join_on_invite && in.srv.isupport.is_channel(in.m.param(1))) send(in, "JOIN " + std::string{in.m.param(1)});
 }
 
 void Client::on_error(In& in) { print(server_tab(in.srv), Ev::server_error, {std::string{in.m.trailing()}}, in.at); }
@@ -1463,9 +1694,16 @@ void Client::on_numeric(In& in, int n) {
         case 730: case 731:   // MONITOR: online / offline, comma separated
             for (auto t : std::views::split(m.trailing(), ',')) {
                 const std::string_view who{t.begin(), t.end()};
-                if (!who.empty()) friend_state(srv, irc::Source::parse(who).nick, n == 730, in.at);
+                if (who.empty()) continue;
+                const std::string nick = irc::Source::parse(who).nick;
+                friend_state(srv, nick, n == 730, in.at);
+                // the nick you wanted went offline: take it
+                if (n == 731 && !srv.want_nick.empty() && srv.isupport.casemap.equal(nick, srv.want_nick)) send(in, "NICK " + srv.want_nick);
             }
             return;
+        case 422:   // no MOTD: registration is done all the same
+            after_motd(srv, in.out, in.at);
+            break;
         case 732: case 733: return;   // the MONITOR list, and its end
         case 734:                     // the list is full
             print_server(srv, rest(1), in.at);
@@ -1476,6 +1714,8 @@ void Client::on_numeric(In& in, int n) {
                 if (t.begin() != t.end()) on.emplace_back(t.begin(), t.end());
             for (const std::string& f : friends)
                 friend_state(srv, f, std::ranges::any_of(on, [&](std::string_view x) { return srv.isupport.casemap.equal(x, f); }), in.at);
+            if (!srv.want_nick.empty() && std::ranges::none_of(on, [&](std::string_view x) { return srv.isupport.casemap.equal(x, srv.want_nick); }))
+                send(in, "NICK " + srv.want_nick);
             return;
         }
         default: break;
@@ -1488,6 +1728,7 @@ void Client::on_numeric(In& in, int n) {
             return;
         case Reply::motd: case Reply::motdstart: case Reply::endofmotd:
             print(server_tab(srv), Ev::motd, {std::string{m.trailing()}}, in.at);
+            if (n == +Reply::endofmotd) after_motd(srv, in.out, in.at);
             return;
         case Reply::topic:
             grab(m.trailing());
@@ -1571,6 +1812,7 @@ void Client::on_numeric(In& in, int n) {
             return;
         case Reply::unaway: case Reply::nowaway:
             srv.away = n == +Reply::nowaway;
+            if (!srv.away) { srv.away_replied.clear(); srv.auto_away = false; }
             print_server(srv, m.trailing(), in.at);
             ++rev_;
             return;
@@ -1625,6 +1867,8 @@ Effects Client::input(SessionId sid, std::string_view text, Time now) {
     if (srvp == nullptr) return {};
     Server& srv = *srvp;
     Effects out;
+    // you're here: back from an automatic away
+    if (!internal_) for (auto e : user_active(now)) out.push_back(std::move(e));
     const auto send = [&](std::string line) { out.push_back(fx::Send{srv.id, std::move(line)}); };
     const auto note = [&](std::string_view msg) { print(*session_mut(sid), Ev::server_text, {std::string{msg}}, now, Activity::none); };
     const auto offline = [&] {
@@ -1635,8 +1879,10 @@ Effects Client::input(SessionId sid, std::string_view text, Time now) {
     // a message to a channel or a nick; shown locally unless the server echoes
     // it back (echo-message: then it comes with its id, as everyone sees it)
     const bool echo = srv.has_cap("echo-message");
-    const auto say = [&](std::string_view target, std::string_view msg) {
+    const auto say = [&](std::string_view target, std::string_view msg_in) {
         if (offline()) return;
+        const std::string expanded = shortcodes ? expand_shortcodes(msg_in) : std::string{msg_in};
+        const std::string_view msg = expanded;
         Session* dest = find_mut(srv.id, target);
         // the first chunk answers what the reply bar pointed at
         std::string reply = srv.has_cap("message-tags") ? std::exchange(reply_to_next, {}) : std::string{};
@@ -1708,13 +1954,57 @@ Effects Client::input(SessionId sid, std::string_view text, Time now) {
         case "me"_cmd: case "action"_cmd: {
             if (here->kind == Kind::server || args.empty()) { note("usage: /me action (in a channel or a query)"); break; }
             if (offline()) break;
-            send(std::format("PRIVMSG {} :{}", here_name, irc::make_ctcp("ACTION", args)));
+            const std::string act = shortcodes ? expand_shortcodes(args) : std::string{args};
+            send(std::format("PRIVMSG {} :{}", here_name, irc::make_ctcp("ACTION", act)));
             if (echo) break;
             Session* h = session_mut(sid);
             const Member* mb = h->kind == Kind::channel ? member(*h, srv.nick, srv) : nullptr;
-            print(*h, Ev::your_action, {srv.nick, std::string{args}, mb && mb->top() ? std::string(1, mb->top()) : ""}, now, Activity::none);
+            print(*h, Ev::your_action, {srv.nick, act, mb && mb->top() ? std::string(1, mb->top()) : ""}, now, Activity::none);
             break;
         }
+        // the little ones every client grows a script for
+        case "shrug"_cmd: case "tableflip"_cmd: case "unflip"_cmd: case "lenny"_cmd: {
+            if (here->kind == Kind::server) { note("not in a channel"); break; }
+            const std::string_view face = cmd == "shrug" ? "¯\\_(ツ)_/¯" : cmd == "tableflip" ? "(╯°□°)╯︵ ┻━┻"
+                                        : cmd == "unflip" ? "┬─┬ノ( º _ ºノ)" : "( ͡° ͜ʖ ͡°)";
+            say(here_name, args.empty() ? std::string{face} : std::format("{} {}", args, face));
+            break;
+        }
+        case "slap"_cmd:
+            if (here->kind == Kind::server || a1.empty()) { note("usage: /slap nick (in a channel or a query)"); break; }
+            for (auto e : input(sid, std::format("/me slaps {} around a bit with a large trout", a1), now)) out.push_back(std::move(e));
+            break;
+        case "seen"_cmd: {
+            if (a1.empty()) { note("usage: /seen nick"); break; }
+            std::vector<std::string> where;
+            for (const Session& s : sessions_)
+                if (s.server == srv.id && s.kind == Kind::channel &&
+                    std::ranges::any_of(s.members, [&](const Member& mb) { return srv.isupport.casemap.equal(mb.nick, a1); }))
+                    where.push_back(s.name);
+            const Seen* seen = last_seen(srv.id, a1);
+            const auto ago = [&](Time t) {
+                const auto m = std::chrono::duration_cast<std::chrono::minutes>(now - t).count();
+                return m < 1 ? std::string{"just now"} : m < 60 ? std::format("{} min ago", m)
+                     : m < 48 * 60 ? std::format("{} h {} min ago", m / 60, m % 60) : std::format("{} days ago", m / 1440);
+            };
+            std::string said;
+            if (!where.empty()) {
+                said = std::format("{} is here now, in", a1);
+                for (const std::string& w : where) said += " " + w;
+                if (seen) said += std::format("; last {}, {}", seen->what, ago(seen->at));
+            } else if (seen) said = std::format("{} was last seen {}, {}", a1, seen->what, ago(seen->at));
+            else said = std::format("I haven't seen {} since ircpp started", a1);
+            note(said);
+            break;
+        }
+        case "nctcp"_cmd:
+            // a CTCP answer (what CTCP Replies run): /nctcp nick REQUEST text
+            if (a1.empty() || rest1.empty()) { note("usage: /nctcp nick REQUEST [text]"); break; }
+            if (!offline()) {
+                const auto [req, req_args] = word(rest1);
+                send(std::format("NOTICE {} :{}", a1, irc::make_ctcp(req, req_args)));
+            }
+            break;
         case "notice"_cmd:
             if (a1.empty() || rest1.empty()) { note("usage: /notice target text"); break; }
             if (offline()) break;
@@ -1723,6 +2013,7 @@ Effects Client::input(SessionId sid, std::string_view text, Time now) {
             break;
         case "nick"_cmd:
             if (a1.empty()) { note("usage: /nick newnick"); break; }
+            srv.want_nick.clear();   // your choice now: don't take the old one back
             if (srv.state == LinkState::offline) { srv.nick = a1; srv.cfg.nick = a1; note(std::format("you will be {}", a1)); break; }
             send("NICK " + std::string{a1});
             break;
@@ -1779,6 +2070,8 @@ Effects Client::input(SessionId sid, std::string_view text, Time now) {
             if (!offline()) send("WHOIS " + std::string{args});
             break;
         case "away"_cmd:
+            srv.auto_away = false;   // away on purpose: activity doesn't undo it
+            srv.away_reason = args.empty() ? std::string{} : std::string{args};
             if (!offline()) send(args.empty() ? std::string{"AWAY :away"} : "AWAY :" + std::string{args});
             break;
         case "back"_cmd:
@@ -1889,7 +2182,8 @@ Effects Client::input(SessionId sid, std::string_view text, Time now) {
         case "help"_cmd:
             note("commands: /join /part /msg /query /me /notice /nick /topic /mode /op /deop /voice /devoice "
                  "/kick /ban /invite /whois /away /back /names /list /ctcp /quote /server /reconnect /quit "
-                 "/close /clear /echo /ignore /unignore /notify /help \u2014 anything else goes to the server as is");
+                 "/close /clear /echo /ignore /unignore /notify /seen /shrug /tableflip /unflip /lenny /slap /help "
+                 "\u2014 anything else goes to the server as is");
             break;
         default:
             // unknown commands go to the server verbatim: /stats, /motd, /oper ...

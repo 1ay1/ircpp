@@ -71,6 +71,10 @@ struct ToolsState {
     int         mention_sel = -1;
     ScrollState mention_scroll{};
 
+    // About: which page (0 About, 1 Credits, 2 License), the License's scroll
+    int         about_page = 0;
+    ScrollState about_scroll{};
+
     // Channel List
     core::ServerId   cl_server{};
     ChannelListState cl{};

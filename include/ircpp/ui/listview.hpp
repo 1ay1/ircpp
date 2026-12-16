@@ -52,7 +52,8 @@ struct ListState {
     const Chrome& k = u.L.ui;
     const float fs = u.L.ui_size;
     const bool compact = s.compact || u.L.prefs.compact;
-    const float row_h = std::round(fs * 1.25f) + (compact ? 3 : 7);
+    const bool modern = u.L.modern();
+    const float row_h = std::round(fs * 1.25f) + (compact ? 3 : modern ? 11 : 7);
     // the column widths: fixed, else the widest cell (capped), expanders grow
     std::vector<float> w(cols.size(), 0.0f);
     for (std::size_t c = 0; c < cols.size(); ++c) {
@@ -78,14 +79,15 @@ struct ListState {
         for (std::size_t c = 0; c < cols.size(); ++c) {
             std::vector<Node> t;
             t.push_back(Node(text_owned(cols[c].title) | font(fs) | bold | fg(k.fg) | grow()));
+            if (modern) t.back() = Node(text_owned(cols[c].title) | font(std::round(fs * 0.88f)) | bold | fg(k.fg.fade(0.6f)) | grow());
             if (static_cast<int>(c) == s.sort_column) t.push_back(arrow_icon(s.ascending ? 'd' : 'u', k.fg.fade(0.7f), 14));
-            Node hn = paint::header(u.L, (h_list(std::move(t), 2) | align(Align::center) | pad(4, 6, 5, 6)).build(),
+            Node hn = paint::header(u.L, (h_list(std::move(t), 2) | align(Align::center) | pad(modern ? 6.0f : 4.0f, 6, modern ? 6.0f : 5.0f, 6)).build(),
                                     u.hov(id_head, c));
             if (cols[c].expand) { hn.style().layout.grow = 1; hn.style().layout.shrink = 1; hn.style().layout.min_width = px(w[c]); }
             else hn.style().layout.width = px(w[c]);
             hn.style().id = node_id(id_head, c);
             heads.push_back(std::move(hn));
-            heads.push_back(vline(paint::header_rule(u.L)));
+            heads.push_back(modern ? gap_box(1, 1) : vline(paint::header_rule(u.L)));
         }
         lines.push_back((h_list(std::move(heads)) | fill_width()).build());
         lines.push_back(hline(paint::header_rule(u.L)));
@@ -125,8 +127,15 @@ struct ListState {
             if (s.headers) cells.push_back(gap_box(1, 1));
         }
         Node row = (h_list(std::move(cells)) | fill_width()
-                    | bg(hov && !sel && !u.L.gtk2() ? k.fg.fade(0.06f) : k.base.fade(0.0f))).build();
+                    | bg(hov && !sel && !u.L.gtk2() ? k.fg.fade(0.05f) : k.base.fade(0.0f))).build();
         if (sel) row = paint::selected_row(u.L, std::move(row), k.selected_bg);
+        if (modern) {
+            // rows sit inset with rounded ends, like a sidebar's
+            row.style().corners = Corners{5, 5, 5, 5};
+            row = (h(node(std::move(row))) | pad(0, 4) | fill_width()).build();
+            row.children().front().style().id = node_id(id, r);
+            return row;
+        }
         row.style().id = node_id(id, r);
         return row;
     };

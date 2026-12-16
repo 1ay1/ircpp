@@ -59,6 +59,8 @@ struct Prefs {
     bool jump_button  = true;  ///< gui_jump_button
     float pane_left   = 128;   ///< gui_pane_left_size
     float pane_right  = 100;   ///< gui_pane_right_size
+    float text_size   = 13;    ///< the chat font's size (logical px)
+    std::string chat_font;     ///< the chat font family ("": the platform's monospace)
 };
 
 struct Look {
@@ -97,6 +99,7 @@ struct Look {
     // ── the engine ─────────────────────────────
     [[nodiscard]] Engine engine() const { return skin->engine; }
     [[nodiscard]] bool gtk2() const { return skin->engine == Engine::clearlooks; }
+    [[nodiscard]] bool modern() const { return skin->engine == Engine::modern; }
     /// shade(bg, k): the engines' derived greys
     [[nodiscard]] Rgb shade(float k) const { return ircpp::ui::shade(ui.bg, k); }
     /// a classic scrollbar's width (0 with overlay scrollbars)
@@ -105,7 +108,11 @@ struct Look {
     // ── derived colours ────────────────────────
     /// the channel tree / user list colours (gui_ulist_style)
     [[nodiscard]] Rgb list_fg() const { return prefs.ulist_style ? pal.fg() : ui.text; }
-    [[nodiscard]] Rgb list_bg() const { return prefs.ulist_style ? pal.bg() : ui.base; }
+    [[nodiscard]] Rgb list_bg() const {
+        const Rgb b = prefs.ulist_style ? pal.bg() : ui.base;
+        // modern: the side panes sit a shade off the chat, which gives the window its structure
+        return skin->engine == Engine::modern ? mix(b, pal.fg(), dark ? 0.035f : 0.03f) : b;
+    }
     [[nodiscard]] Rgb list_sel_fg() const { return prefs.ulist_style ? pal.mark_fg() : ui.selected_fg; }
     [[nodiscard]] Rgb list_sel_bg() const { return prefs.ulist_style ? pal.mark_bg() : ui.selected_bg; }
     [[nodiscard]] float list_font() const { return prefs.ulist_style ? text_size : ui_size; }
@@ -135,7 +142,7 @@ struct Look {
         t.on_accent = ui.selected_fg;
         t.danger = ui.destructive;
         t.on_danger = hex(0xffffff);
-        t.radius_small = 3; t.radius_medium = 4; t.radius_large = 6;
+        t.radius_small = skin->radius; t.radius_medium = skin->radius + 1; t.radius_large = skin->radius + 3;
         t.font_size = ui_size;
         t.content_size = text_size;
         t.depth_scale = 0.6f;

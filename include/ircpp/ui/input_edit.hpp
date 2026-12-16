@@ -134,8 +134,8 @@ inline void clear(InputState& in) {
 [[nodiscard]] inline int caret_from_x(const InputState& in, float local_x) {
     const auto& xs = in.xs;
     const int n = static_cast<int>(in.text.size());
-    if (xs.size() != in.text.size() + 1) return local_x <= InputState::text_left ? 0 : n;
-    const float x = local_x - InputState::text_left + in.shift;
+    if (xs.size() != in.text.size() + 1) return local_x <= in.text_left ? 0 : n;
+    const float x = local_x - in.text_left + in.shift;
     int best = 0;
     float best_d = x < 0 ? -x : x;
     for (int b = 1; b <= n; ++b) {

@@ -147,26 +147,39 @@ namespace detail {
         if (win.y > 0 && p.y + mh > win.y) p.y = std::max(win.y - mh, 0.0f);
         return p;
     };
-    const auto height_of = [&](const std::vector<MenuEntry>& m) { return detail::menu_row_y(u, m, static_cast<int>(m.size())) + menu_inset(u); };
+    // a menu taller than the window scrolls (menu_popup's arrows); 4px clear above and below
+    const float max_h = win.y > 0 ? std::max(win.y - 8.0f, 3 * menu_row_height(u)) : 0.0f;
+    const auto full_of = [&](const std::vector<MenuEntry>& m) { return detail::menu_row_y(u, m, static_cast<int>(m.size())) + menu_inset(u); };
+    const auto height_of = [&](const std::vector<MenuEntry>& m) { return max_h > 0 ? std::min(full_of(m), max_h) : full_of(m); };
+    // where row i of menu `mid` is now (past the up arrow, less what it has scrolled)
+    const auto row_at = [&](std::string_view mid, const std::vector<MenuEntry>& m, int i) {
+        float y = detail::menu_row_y(u, m, i);
+        if (max_h > 0 && full_of(m) > max_h) {
+            const ScrollState* sc = u.scroll_for(mid);
+            y += menu_scroller_height() - (sc != nullptr ? std::max(sc->offset.y, 0.0f) : 0.0f);
+        }
+        return y;
+    };
     at = fit(at, w, height_of(items), -1);
-    Node m = menu_popup(u, id, items, {.hovered = hover, .open_sub = sub});
+    if (max_h > 0 && full_of(items) > max_h) at.y = std::max(at.y, 4.0f);
+    Node m = menu_popup(u, id, items, {.hovered = hover, .open_sub = sub}, max_h);
     m.style().layout.width = px(w);
     out.push_back((node(std::move(m)) | absolute(at.x, at.y)).build());
     if (sub >= 0 && sub < static_cast<int>(items.size()) && items[static_cast<std::size_t>(sub)].kind == MenuEntry::submenu) {
         const auto& sitems = items[static_cast<std::size_t>(sub)].sub;
         const float sw = detail::menu_width(u, sitems);
-        const Vec2 sat = fit({at.x + w - 2, at.y + detail::menu_row_y(u, items, sub) - 1}, sw, height_of(sitems),
+        const Vec2 sat = fit({at.x + w - 2, at.y + row_at(id, items, sub) - menu_inset(u)}, sw, height_of(sitems),
                              std::max(at.x - sw + 2, 0.0f));
-        Node sm = menu_popup(u, id_sub, sitems, {.hovered = sub_hover, .open_sub = sub2});
+        Node sm = menu_popup(u, id_sub, sitems, {.hovered = sub_hover, .open_sub = sub2}, max_h);
         sm.style().layout.width = px(sw);
         out.push_back((node(std::move(sm)) | absolute(sat.x, sat.y)).build());
         if (sub2 >= 0 && sub2 < static_cast<int>(sitems.size()) && sitems[static_cast<std::size_t>(sub2)].kind == MenuEntry::submenu) {
             const auto& s2 = sitems[static_cast<std::size_t>(sub2)].sub;
             const float w2 = detail::menu_width(u, s2);
             const bool left_side = sat.x < at.x;
-            const Vec2 at2 = fit({left_side ? sat.x - w2 + 2 : sat.x + sw - 2, sat.y + detail::menu_row_y(u, sitems, sub2) - 1},
+            const Vec2 at2 = fit({left_side ? sat.x - w2 + 2 : sat.x + sw - 2, sat.y + row_at(id_sub, sitems, sub2) - menu_inset(u)},
                                  w2, height_of(s2), std::max(sat.x - w2 + 2, 0.0f));
-            Node m2 = menu_popup(u, std::string{id_sub} + "2", s2, {});
+            Node m2 = menu_popup(u, std::string{id_sub} + "2", s2, {}, max_h);
             m2.style().layout.width = px(w2);
             out.push_back((node(std::move(m2)) | absolute(at2.x, at2.y)).build());
         }
@@ -178,6 +191,7 @@ namespace detail {
 [[nodiscard]] inline Node chat_column(const Ui& u, const MainWindowState& s, float width_px) {
     const Look& L = u.L;
     const SessionView& sv = s.sess;
+    const bool modern = L.modern();
     std::vector<Node> col;
     if (sv.type != SessionView::server && L.prefs.topicbar && s.menu.topicbar)
         col.push_back(topic_bar(u, "topic", "modes", sv.topic, sv.type == SessionView::channel && s.menu.mode_buttons, sv.mode_state));
@@ -186,15 +200,21 @@ namespace detail {
     col.push_back((node(xtext(u, "chat", sv.chat, width_px - 2)) | grow(1, 1) | min_size(0, 0)).build());
     if (sv.search_open) col.push_back(search_bar(u, "search", sv.search));
     if (sv.reply_open) col.push_back(reply_bar(u, "reply", sv.reply_nick, sv.reply_quote));
-    col.push_back(input_row(u, "input", "nick", sv.input, width_px));
-    Node column = (v_list(std::move(col), 3) | fill_both()).build();
+    if (modern) {
+        // the input floats in the chat's colour, a rounded field with room around it
+        col.push_back((v(node(input_row(u, "input", "nick", sv.input, width_px - 20))) | pad(8, 10, 10, 10) | fill_width()
+                       | bg(L.pal.bg())).build());
+    } else {
+        col.push_back(input_row(u, "input", "nick", sv.input, width_px));
+    }
+    Node column = (v_list(std::move(col), modern ? 0.0f : 3.0f) | fill_both()).build();
     if (!sv.cmd_open) return column;
     // the "/" list sits right on top of the input row
-    const float input_h = 24 + (sv.input.typing.empty() ? 0.0f : std::round(L.ui_size * 1.25f) + 1);
+    const float input_h = (modern ? L.skin->control_h + 18 : 24.0f) + (sv.input.typing.empty() ? 0.0f : std::round(L.ui_size * 1.25f) + 1);
     std::vector<Node> layers;
     layers.push_back(std::move(column));
     layers.push_back((v(spacer(), node(cmd_popup(u, "cmd", sv.cmd, 520)), strut(input_h + 3))
-                      | pad(0, 0, 0, L.prefs.input_nick ? std::round(u.advance(sv.input.nick, L.ui_size, false)) + 11 : 0.0f)
+                      | pad(0, 0, 0, (modern ? 10.0f : 0.0f) + (L.prefs.input_nick ? std::round(u.advance(sv.input.nick, L.ui_size, false)) + 11 : 0.0f))
                       | size(pct(100), pct(100)) | absolute(0, 0)).build());
     return z(std::move(layers)).build();
 }
@@ -206,6 +226,15 @@ namespace detail {
     int ops = 0;
     for (const User& usr : sv.users) ops += usr.prefix >= Prefix::op;
     std::vector<Node> col;
+    if (L.modern()) {
+        // a quiet heading over the list; no frames, no meters
+        const std::string head = std::format("{} members", sv.users.size()) + (ops > 0 ? std::format(" \u00b7 {} ops", ops) : "");
+        col.push_back((h(text_owned(head) | font(std::round(L.ui_size * 0.85f)) | bold | fg(L.pal.fg().fade(0.55f)))
+                       | pad(10, 10, 6, 10) | fill_width()).build());
+        col.push_back((node(user_list(u, "ulist", sv.users, sv.user_sel, &sv.user_scroll)) | grow(1, 1) | min_size(0, 0)).build());
+        if (L.prefs.ulist_buttons || s.menu.ulist_buttons) col.push_back(userlist_buttons(u, "ulbtn", s.ulist_buttons));
+        return (v_list(std::move(col)) | fill_both() | bg(L.list_bg())).build();
+    }
     if (L.prefs.ulist_count) col.push_back(user_count(u, ops, static_cast<int>(sv.users.size())));
     col.push_back((node(frame(u, user_list(u, "ulist", sv.users, sv.user_sel, &sv.user_scroll))) | grow(1, 1) | min_size(0, 0)).build());
     col.push_back(meters(u, sv.lag, sv.throttle));
@@ -227,7 +256,9 @@ namespace detail {
     int ul_pos = p.ulist_pos < 1 || p.ulist_pos > 4 ? 3 : p.ulist_pos;
     if (tab_pos == ul_pos) tab_pos = ul_pos == 3 ? 4 : 3;
 
-    Node switcher = tree ? frame(u, chan_tree(u, "tree-row", "tree-exp", s.chans, s.current, &s.tree_scroll))
+    Node switcher = tree ? (L.modern() ? (v(node(chan_tree(u, "tree-row", "tree-exp", s.chans, s.current, &s.tree_scroll)) | grow(1, 1) | min_size(0, 0))
+                                          | pad(6, 0, 0, 0) | fill_both() | bg(L.list_bg())).build()
+                                       : frame(u, chan_tree(u, "tree-row", "tree-exp", s.chans, s.current, &s.tree_scroll)))
                          : chan_tabs(u, "tab", "tabctl", s.chans, s.current,
                                      {.vertical = tab_pos <= 4, .overflow = s.tabs_overflow});
     std::vector<Node> left, right;
@@ -288,7 +319,7 @@ namespace detail {
     const auto menus = main_menu(s.menu);
     if (s.menu.menubar) {
         rows.push_back(menubar(u, "menubar", menus, s.menu_open));
-        rows.push_back(gap_box(1, 3));
+        if (!L.modern()) rows.push_back(gap_box(1, 3));
     }
     if (strip && tab_pos == 5) { rows.push_back(std::move(*strip)); rows.push_back(gap_box(1, 2)); }
     rows.push_back(std::move(body));

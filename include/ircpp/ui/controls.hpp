@@ -82,7 +82,9 @@ struct ButtonOpts {
                                  ButtonOpts o = {}, std::size_t i = no_index) {
     const auto id64 = detail::nid(id, i);
     const bool hov = o.sensitive && u.hovered(id64), down = o.sensitive && u.pressed(id64);
-    const Rgb ink = !o.sensitive ? u.L.ui.dim : o.destructive ? colors::white : u.L.ui.fg;
+    const Rgb ink = !o.sensitive ? u.L.ui.dim
+                 : o.destructive ? colors::white
+                 : o.is_default && u.L.modern() ? u.L.ui.selected_fg : u.L.ui.fg;
     std::vector<Node> kids;
     if (o.icon) kids.push_back(std::move(*o.icon));
     if (!text_.empty()) kids.push_back(Node(label_c(u, text_, ink)));
@@ -218,8 +220,8 @@ namespace detail {
     if (o.shift > 0) line.style().layout.margin.left = -o.shift;
     row.push_back((h(node(std::move(line))) | align(Align::center) | grow() | min_size(0, 0) | clip).build());
     if (o.error) row.push_back(error_icon(14));
-    Node n = (h_list(std::move(row), 4) | align(Align::center) | pad(0, 5)
-              | min_size(0, is_input ? 24.0f : L.skin->control_h - (L.gtk2() ? 0.0f : 1.0f))).build();
+    Node n = (h_list(std::move(row), 4) | align(Align::center) | pad(0, L.modern() && is_input ? 10.0f : 5.0f)
+              | min_size(0, is_input ? (L.modern() ? L.skin->control_h + 6 : 24.0f) : L.skin->control_h - (L.gtk2() ? 0.0f : 1.0f))).build();
     Node e = paint::field(L, std::move(n), bgc, focus && !is_input, o.sensitive, is_input);
     if (o.width > 0) e.style().layout.width = px(o.width);
     else { e.style().layout.grow = 1.0f; e.style().layout.shrink = 1.0f; }
@@ -284,6 +286,26 @@ namespace detail {
         if (sensitive) { b.style().id = pid; b.style().cursor = CursorShape::arrow; }
         return b;
     };
+    if (u.L.modern()) {
+        // a stepper: the value, then − and + in the same rounded field
+        const float hh = u.L.skin->control_h;
+        const auto step = [&](const char* g, std::size_t which) {
+            const std::uint64_t pid = spin_arrow(id, which == part_inc, i);
+            const bool hov = sensitive && u.hovered(pid), down = sensitive && u.pressed(pid);
+            Node b = (h(text_owned(g) | glyph_size(13) | fg(ink)) | center | size(26, hh - 2)
+                      | bg(down ? k.fg.fade(0.12f) : hov ? k.fg.fade(0.06f) : k.base.fade(0.0f))).build();
+            if (sensitive) { b.style().id = pid; b.style().cursor = CursorShape::arrow; }
+            return b;
+        };
+        Node n = (h(h(text_owned(std::string{value}) | font(u.L.ui_size) | fg(ink)) | align(Align::center)
+                        | pad(0, 10) | min_size(u.L.ui_size * 3, 0) | grow(),
+                    box() | size(1, hh - 12) | bg(paint::hair(u.L, 0.12f)), step("\u2212", part_dec),
+                    box() | size(1, hh - 12) | bg(paint::hair(u.L, 0.12f)), step("+", part_inc))
+                  | align(Align::center) | height(hh) | bg(k.base) | border(1, paint::hair(u.L, 0.16f))
+                  | radius(u.L.skin->radius) | clip).build();
+        if (sensitive) n.style().id = id64;
+        return n;
+    }
     Node n = (h(h(text_owned(std::string{value}) | font(u.L.ui_size) | fg(ink)) | align(Align::center)
                     | pad(0, 5) | min_size(u.L.ui_size * 3, 0) | grow(),
                 box() | size(1, 22) | bg(k.borders), part("\u2212", part_dec),
@@ -305,9 +327,10 @@ namespace detail {
         ? (h(label_c(u, value, ink) | grow(), node(paint::separator(u.L, true)) | height(u.L.skin->control_h - 10),
              node(paint::arrow(u.L, 'd', ink, 12)))
            | gap(5) | align(Align::center) | grow()).build()
-        : (h(label_c(u, value, ink) | grow(), node(arrow_icon('d', ink, 14)))
+        : (h(label_c(u, value, ink) | grow() | min_size(0, 0),
+             node(u.L.modern() ? chevron('d', ink.fade(0.55f), 14) : arrow_icon('d', ink, 14)))
            | gap(6) | align(Align::center) | grow()).build();
-    ButtonOpts o{.sensitive = sensitive, .pad_x = 6};
+    ButtonOpts o{.sensitive = sensitive, .pad_x = u.L.modern() ? 10.0f : 6.0f};
     Node b = button_face(u, std::move(content), hov, sensitive && u.pressed(id64), o);
     if (width_px > 0) b.style().layout.width = px(width_px);
     if (sensitive) { b.style().id = id64; b.style().cursor = CursorShape::arrow; }
@@ -316,8 +339,69 @@ namespace detail {
 
 // ── frame, separator, section ───────────────────────────────────────────
 
+/// A switch: the modern on/off control (a check box elsewhere). The whole
+/// track is id_of(id, i).
+[[nodiscard]] inline Node switch_(const Ui& u, std::string_view id, bool on, bool sensitive = true, std::size_t i = no_index) {
+    const auto id64 = detail::nid(id, i);
+    const bool hov = sensitive && u.hovered(id64);
+    if (!u.L.modern()) return check(u, id, on, {}, sensitive, i);
+    const Chrome& k = u.L.ui;
+    constexpr float w = 38, hh = 22, knob = 18;
+    const Rgb track = on ? (hov ? lighten(k.selected_bg, 0.05f) : k.selected_bg) : k.fg.fade(hov ? 0.26f : 0.2f);
+    Node n = (z(box() | size(w, hh) | pill | bg(track),
+                box() | size(knob, knob) | pill | bg(colors::white) | shadow(2, colors::black.fade(0.25f), {0, 1})
+                    | absolute(on ? w - knob - 2 : 2.0f, 2))
+              | size(w, hh)).build();
+    if (!sensitive) n = (node(std::move(n)) | opacity(0.45f)).build();
+    else { n.style().id = id64; n.style().cursor = CursorShape::arrow; }
+    return n;
+}
+
+[[nodiscard]] inline Node vscroll_indicator(const Ui& u, const ScrollState& s, Rgb ink, std::string_view id);
+
+/// The list a dropdown opens: its choices under the button, the chosen one
+/// ticked, `hover` lit. Rows: id_of(id, i); more than `rows` scroll (the
+/// state is u.scroll_for(id): the wheel reaches it as id + "-area").
+[[nodiscard]] inline Node dropdown_list(const Ui& u, std::string_view id, const std::vector<std::string>& choices,
+                                        std::string_view chosen, float width_px, int hover = -1, int rows = 10) {
+    const Look& L = u.L;
+    const Chrome& k = L.ui;
+    const float row_h = std::round(L.ui_size * 1.25f) + 10;
+    std::vector<Node> items;
+    for (std::size_t i = 0; i < choices.size(); ++i) {
+        const bool hot = u.hov(id, i) || static_cast<int>(i) == hover, on = choices[i] == chosen;
+        const Rgb ink = hot ? k.selected_fg : k.fg;
+        Node mark = on ? Node(text<"\u2713"> | glyph_size(12) | bold | fg(hot ? ink : k.selected_bg)) : gap_box(0, 0);
+        Node r = (h(h(node(std::move(mark))) | center | width(18), label_c(u, choices[i], ink) | grow() | min_size(0, 0))
+                  | gap(4) | align(Align::center) | pad(0, 8, 0, 6) | height(row_h) | fill_width()).build();
+        r = paint::menu_item(L, std::move(r), hot);
+        r.style().id = node_id(id, i);
+        r.style().cursor = CursorShape::arrow;
+        items.push_back(std::move(r));
+    }
+    const ScrollState* sc = u.scroll_for(id);
+    const bool scrolls = sc != nullptr && static_cast<int>(choices.size()) > rows;
+    Node list = (v_list(std::move(items)) | fill_width()).build();
+    if (scrolls) {
+        const float hh = static_cast<float>(rows) * row_h;
+        Node area = (node(std::move(list)) | scroll(*sc) | height(hh) | fill_width() | clip).build();
+        area.style().id = node_id(std::string{id} + "-area");
+        list = (z(node(std::move(area)), node(vscroll_indicator(u, *sc, k.fg, {}))) | height(hh) | fill_width()).build();
+    }
+    return paint::menu_box(L, (v(node(std::move(list))) | pad(L.modern() ? 5.0f : 1.0f) | width(width_px)).build());
+}
+
+/// Keep row `i` of dropdown `id` in view (after the keys move the choice).
+inline void dropdown_reveal(ScrollState& s, int i, float ui_size) {
+    const float row_h = std::round(ui_size * 1.25f) + 10, y = static_cast<float>(i) * row_h;
+    if (s.viewport.y <= 0) { s.offset.y = std::max(0.0f, y - 3 * row_h); return; }
+    if (y < s.offset.y) s.offset.y = y;
+    else if (y + row_h > s.offset.y + s.viewport.y) s.offset.y = y + row_h - s.viewport.y;
+}
+
 /// GtkFrame (shadow in / etched): a square 1px @borders box.
 [[nodiscard]] inline Node frame(const Ui& u, Node content) {
+    if (u.L.modern()) return (node(std::move(content)) | border(1, paint::hair(u.L, 0.12f)) | radius(u.L.skin->radius) | clip).build();
     return (node(std::move(content)) | border(1, u.L.ui.borders) | radius(0) | clip).build();
 }
 
@@ -377,6 +461,22 @@ namespace detail {
                                         std::size_t active, bool bottom = false) {
     if (u.L.gtk2()) return detail::boxed_tabs(u, id, tabs, active, bottom);
     const Chrome& k = u.L.ui;
+    if (u.L.modern()) {
+        // a segmented control: the tabs in a sunken pill, the current one raised
+        std::vector<Node> segs;
+        for (std::size_t i = 0; i < tabs.size(); ++i) {
+            const bool on = i == active, hov = !on && u.hov(id, i);
+            Node t = (h(label_c(u, tabs[i], on ? k.fg : k.fg.fade(hov ? 0.9f : 0.7f))) | center | pad(5, 14)
+                      | radius(u.L.skin->radius - 1)
+                      | bg(on ? paint::raised(u.L) : hov ? k.fg.fade(0.05f) : k.bg.fade(0.0f))).build();
+            if (on) t = (node(std::move(t)) | shadow(2, paint::drop(u.L, 0.12f), {0, 1})).build();
+            t.style().id = node_id(id, i);
+            t.style().cursor = CursorShape::arrow;
+            segs.push_back(std::move(t));
+        }
+        return (h(h_list(std::move(segs), 2) | pad(3) | radius(u.L.skin->radius + 2) | bg(k.fg.fade(u.L.dark ? 0.08f : 0.06f)))
+                | justify(Justify::center) | pad(bottom ? 8.0f : 0.0f, 0, bottom ? 0.0f : 8.0f, 0) | fill_width()).build();
+    }
     std::vector<Node> row;
     for (std::size_t i = 0; i < tabs.size(); ++i) {
         const bool on = i == active, hov = u.hov(id, i);
@@ -520,6 +620,16 @@ namespace detail {
     if (u.L.gtk2()) return detail::gtk2_vscrollbar(u, s, id);
     const ScrollbarGeom g = scrollbar_geom(u.L, s);
     const bool hov = !id.empty() && (u.hov(id, 0) || u.prs(id, 0) || u.hov(id));
+    if (u.L.modern()) {
+        // a thin rounded thumb in an invisible track; it widens under the pointer
+        const float w = u.L.skin->scrollbar_w, tw = hov ? 7.0f : 5.0f;
+        Node slider = (box() | size(tw, g.thumb_len) | pill | bg(ink.fade(u.prs(id, 0) ? 0.6f : hov ? 0.45f : 0.28f))
+                       | absolute((w - tw) / 2, g.thumb_y)).build();
+        if (!id.empty()) slider.style().id = node_id(id, 0);
+        Node bar = (z(box() | width(w) | fill_height() | bg(trough_bg), std::move(slider)) | width(w) | fill_height()).build();
+        if (!id.empty()) bar.style().id = node_id(id);
+        return bar;
+    }
     Node slider = (box() | size(8, g.thumb_len) | radius(4) | bg(ink.fade(u.prs(id, 0) ? 0.8f : hov ? 0.65f : 0.45f))
                    | absolute(3, g.thumb_y)).build();
     if (!id.empty()) slider.style().id = node_id(id, 0);

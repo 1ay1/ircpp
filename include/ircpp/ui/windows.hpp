@@ -31,15 +31,15 @@ namespace ircpp::ui {
 
 /// The default size of each window.
 [[nodiscard]] inline Vec2 window_size(std::string_view which) {
-    if (which == "main") return {640, 400};
-    if (which == "network-list") return {340, 500};
-    if (which == "network-edit") return {440, 600};
-    if (which == "preferences") return {740, 600};
+    if (which == "main") return {960, 620};
+    if (which == "network-list") return {360, 540};
+    if (which == "network-edit") return {460, 680};
+    if (which == "preferences") return {780, 560};
     if (which == "channel-list") return {640, 480};
     if (which == "ban-list") return {700, 300};
     if (which == "file-transfers") return {700, 280};
     if (which == "dcc-chat") return {550, 180};
-    if (which == "about") return {340, 280};
+    if (which == "about") return {380, 400};
     if (which == "friends") return {400, 250};
     if (which == "url-grabber") return {400, 256};
     if (which == "raw-log" || which == "mentions") return {640, 320};
@@ -56,8 +56,8 @@ namespace ircpp::ui {
 /// without anything overlapping or being cut off.
 [[nodiscard]] inline Vec2 window_min_size(std::string_view which) {
     if (which == "main") return {360, 240};
-    if (which == "network-list") return {320, 490};
-    if (which == "network-edit") return {400, 600};
+    if (which == "network-list") return {340, 520};
+    if (which == "network-edit") return {420, 660};
     return {240, 160};
 }
 
@@ -249,137 +249,77 @@ struct NetworkEditState {
             | pad(form::edge) | fill_both() | bg(u.L.ui.bg)).build();
 }
 
-// ── Preferences ─────────────────────────────────────────────────────────
+// ── Settings (Preferences) ──────────────────────────────────────────────
+//
+// A few pages of things worth changing, each a column of cards: a card is a
+// titled group of rows, a row is its label (and a line of help under it)
+// with its control on the right — a switch, a dropdown, a stepper or an
+// entry. Everything applies as it changes.
 
 struct Setting {
     enum Kind { header, toggle, toggle_right, spin, entry_, file, combo_, note, alert_row, swatches } kind = toggle;
     std::string label;
     std::string value;        ///< "1"/"0" for toggles; the text / number / chosen item otherwise
-    std::string unit;         ///< spin: "%", "lines.", ...
+    std::string unit;         ///< spin: "px", "lines", ...
     bool sensitive = true;
+    std::string help{};       ///< a line under the label
 };
 
-/// The category tree: (group, pages).
+/// The pages, in the sidebar's order: (group, pages); one group, no title.
 [[nodiscard]] inline const std::vector<std::pair<std::string, std::vector<std::string>>>& pref_categories() {
     static const std::vector<std::pair<std::string, std::vector<std::string>>> c{
-        {"Interface", {"Appearance", "Input box", "User list", "Channel switcher", "Colors"}},
-        {"Chatting", {"General", "Alerts", "Sounds", "Logging", "Advanced"}},
-        {"Network", {"Network setup", "File transfers", "Identd"}},
+        {"", {"Appearance", "Chat", "Notifications"}},
     };
     return c;
 }
 
+/// The glyph beside a page in the sidebar.
+[[nodiscard]] inline std::string_view pref_icon(std::string_view page) {
+    if (page == "Appearance") return "\u25d0";
+    if (page == "Chat") return "#";
+    if (page == "Notifications") return "\u25c9";
+    return "\u2022";
+}
+
 /// Every settings page, with its defaults.
-[[nodiscard]] inline std::vector<Setting> pref_page(std::string_view page, bool mac = false) {
+[[nodiscard]] inline std::vector<Setting> pref_page(std::string_view page, bool = false) {
     using S = Setting;
     const auto H = [](std::string l) { return S{S::header, std::move(l)}; };
-    const auto T = [](std::string l, bool on) { return S{S::toggle, std::move(l), on ? "1" : "0"}; };
-    const auto TR = [](std::string l, bool on) { return S{S::toggle_right, std::move(l), on ? "1" : "0"}; };
-    const auto N = [](std::string l, std::string v, std::string unit = {}) { return S{S::spin, std::move(l), std::move(v), std::move(unit)}; };
-    const auto E = [](std::string l, std::string v) { return S{S::entry_, std::move(l), std::move(v)}; };
-    const auto F = [](std::string l, std::string v) { return S{S::file, std::move(l), std::move(v)}; };
-    const auto C = [](std::string l, std::string v) { return S{S::combo_, std::move(l), std::move(v)}; };
-    const auto I = [](std::string l) { return S{S::note, std::move(l)}; };
+    const auto T = [](std::string l, bool on, std::string help = {}) { return S{S::toggle, std::move(l), on ? "1" : "0", {}, true, std::move(help)}; };
+    const auto N = [](std::string l, std::string v, std::string unit, std::string help = {}) {
+        return S{S::spin, std::move(l), std::move(v), std::move(unit), true, std::move(help)};
+    };
+    const auto E = [](std::string l, std::string v, std::string help = {}) { return S{S::entry_, std::move(l), std::move(v), {}, true, std::move(help)}; };
+    const auto C = [](std::string l, std::string v, std::string help = {}) { return S{S::combo_, std::move(l), std::move(v), {}, true, std::move(help)}; };
     if (page == "Appearance") return {
-        H("General"), F("Font:", mac ? "Menlo 13" : "Monospace 9"),
-        H("Text Box"), T("Colored nick names", true), TR("Indent nick names", true), T("Show marker line", true),
-        T("Show day separators", true), F("Background image:", ""), N("Text zoom:", "100", "%"),
-        H("Reading"), T("Jump to latest button", true), TR(mac ? "Zoom with \u2318+wheel and \u2318=/-/0" : "Zoom with Ctrl+wheel and Ctrl+=/-/0", true),
-        H("Window"), N("Window opacity:", "255"),
-        H("Timestamps"), T("Enable timestamps", true), E("Timestamp format:", "%H:%M "),
-        H("Title Bar"), T("Show channel modes", false), TR("Show number of users", false), T("Show nickname", true)};
-    if (page == "Input box") return {
-        H("Input Box"), T("Use the text box font and colors", true), T("Render colors and attributes", true),
-        C("Cursor:", "Line"), T("Blinking cursor", true), T("Show nick box", true), T("Show user mode icon in nick box", true),
-        N("Ask before sending a paste of more than:", "5", "lines."), T("Show commands and their usage while typing /", true),
-        T("Show who is typing", false), T("Also say in the chat when someone starts and stops typing", false),
-        T("Let others see when I'm typing", false), T("Show what replies answer", false),
-        T("Messages of several lines (Shift+Enter)", false), T("Spell checking", true),
-        E("Dictionaries to use:", "en_US"), I("Use language codes. Separate multiple entries with commas."),
-        H("Nick Completion"), E("Nick completion suffix:", ","), C("Nick completion sorted:", "A-Z"),
-        N("Nick completion amount:", "5", "nicks.")};
-    if (page == "User list") return {
-        H("User List"), T("Show hostnames in user list", false), T("Use the Text box font and colors", true),
-        T("Show icons for user modes", true), T("Color nicknames in userlist", true), T("Show user count in channels", true),
-        C("User list sorted by:", "A-Z, ops first"), C("Show user list at:", "Right (upper)"),
-        H("Away Tracking"), T("Track the away status of users and mark them in a different color", true),
-        N("On channels smaller than:", "300"),
-        H("Action Upon Double Click"), E("Execute command:", "QUERY %s"),
-        H("Extra Gadgets"), C("Lag meter:", "Graphical"), C("Throttle meter:", "Graphical")};
-    if (page == "Channel switcher") return {
-        H("Channel Switcher"), C("Switcher type:", "Tree"), T("Open an extra tab for server messages", true),
-        T("Open a new tab when you receive a private message", true), T("Sort tabs in alphabetical order", true),
-        T("Show icons in the channel tree", true), T("Show dotted lines in the channel tree", false),
-        T("Scroll mouse-wheel to change tabs", false), T("Middle click to close tab", true), T("Smaller text", false),
-        C("Focus new tabs:", "Only requested tabs"), C("Placement of notices:", "Automatic"),
-        C("Show channel switcher at:", "Left (upper)"), N("Shorten tab labels to:", "20", "letters."),
-        T("Show the number of unread messages on tabs", true),
-        H("Tabs or Windows"), C("Open channels in:", "Tabs"), C("Open dialogs in:", "Tabs"), C("Open utilities in:", "Windows")};
-    if (page == "Colors") return {H("Text Colors"), S{S::swatches}};
-    if (page == "General") return {
-        H("Default Messages"), E("Quit:", "Leaving"), E("Leave channel:", "Leaving"), E("Away:", "I'm busy"),
-        H("Away"), T("Show away once", true), T("Automatically unmark away", false),
-        H("Miscellaneous"), T("Display MODEs in raw form", false), T("WHOIS on notify", false),
-        T("Hide join and part messages", false), N("Only show joins and parts of people who spoke in the last:", "0", "minutes."),
-        T("Group joins and parts into one line", false), T("Hide nick change messages", false)};
-    if (page == "Alerts") return {
-        S{S::alert_row, ""}, S{S::alert_row, "Show notifications on:", "011"}, S{S::alert_row, "Blink tray icon on:", "011"},
-        S{S::alert_row, "Blink task bar on:", "011"}, S{S::alert_row, "Make a beep sound on:", "000"},
-        T("Omit alerts when marked as being away", true), T("Omit alerts while the window is focused", true),
-        H("Tray Behavior"), T("Enable system tray icon", true), T("Minimize to tray", false), T("Close to tray", false),
-        T("Automatically mark away/back", false), T("Only show notifications when hidden or iconified", false),
-        H("Highlighted Messages"), I("Highlighted messages are ones where your nickname is mentioned, but also:"),
-        E("Extra words to highlight:", ""), E("Nick names not to highlight:", ""), E("Nick names to always highlight:", ""),
-        I("Separate multiple words with commas.\nWildcards are accepted.")};
-    if (page == "Logging") return {
-        H("Logging"), T("Display scrollback from previous session", true), N("Scrollback lines:", "500"),
-        T("Enable logging of conversations to disk", false), E("Log filename:", "%n/%c.log"),
-        I("%s=Server %c=Channel %n=Network."),
-        H("Timestamps"), T("Insert timestamps in logs", true), E("Log timestamp format:", "%b %d %H:%M:%S"),
-        I("See the strftime manpage for details."),
-        H("URLs"), T("Enable logging of URLs to disk", false), T("Enable URL grabber", true),
-        N("Maximum number of URLs to grab:", "500"), T("Preview image links on hover", false)};
-    if (page == "Advanced") return {
-        H("Auto Copy Behavior"), T("Automatically copy selected text", false), T("Automatically include timestamps", false),
-        T("Automatically include color information", false),
-        H("Miscellaneous"), E("Real name:", "ircpp"), T("Display lists in compact mode", false),
-        T("Use server time if supported", true), T("Get missed messages from the server on join", true),
-        T("Automatically reconnect to servers on disconnect", true), N("Auto reconnect delay:", "10"),
-        N("Auto join delay:", "0"), C("Ban Type:", "*!*@*.host")};
-    if (page == "Network setup") return {
-        H("Your Address"), E("Bind to:", ""), I("Only useful for computers with multiple addresses."),
-        H("File Transfers"), T("Get my address from the IRC server", false), E("DCC IP address:", ""),
-        N("First DCC listen port:", "0"), N("Last DCC listen port:", "0"), I("Leave ports at zero for full range."),
-        H("Proxy Server"), E("Hostname:", ""), N("Port:", "0"), C("Type:", "(Disabled)"), C("Use proxy for:", "All connections"),
-        H("Proxy Authentication"), T("Use authentication (HTTP or SOCKS5 only)", false),
-        S{S::entry_, "Username:", "", {}, false}, S{S::entry_, "Password:", "", {}, false}};
-    if (page == "File transfers") return {
-        H("Files and Directories"), C("Auto accept file offers:", "Ask for confirmation"),
-        F("Download files to:", "~/Downloads"), F("Move completed files to:", ""), T("Save nick name in filenames", false),
-        H("Auto Open DCC Windows"), T("Send window", true), T("Receive window", false), T("Chat window", true),
-        H("Maximum File Transfer Speeds (Byte per Second)"), N("One upload:", "0"), N("One download:", "0"),
-        N("All uploads combined:", "0"), N("All downloads combined:", "0")};
-    if (page == "Identd") return {H("Identd Server"), T("Enabled", false), N("Port:", "113")};
-    if (page == "Sounds") return {H("Sounds")};
+        H("Look"), C("Theme", "ircpp", "The colours of every window and of the chat"), T("Dark mode", false),
+        H("Chat text"), C("Font", ""), N("Text size", "13", "px"), T("Show timestamps", true),
+        T("Colored nicknames", true, "Everyone's nickname in a colour of its own"),
+        H("Layout"), C("Channels", "Sidebar", "Where your channels are listed"), T("Show user list", true),
+        T("Show topic bar", true), T("Compact lists", false, "Tighter rows in the channel and user lists")};
+    if (page == "Chat") return {
+        H("Messages"), T("Show joins and parts", true), T("Show nick changes", true),
+        T("Mark where I stopped reading", true, "A line under the last message you saw"),
+        T("Suggest commands as I type /", true),
+        H("History"), N("Scrollback", "2000", "lines", "How much of each conversation to keep"),
+        T("Collect links", true, "Keep the links people post in Window \u2192 URL Grabber")};
+    if (page == "Notifications") return {
+        H("Desktop notifications"), T("Notify me", true, "When someone mentions you or writes to you privately"),
+        T("Even when ircpp is in front", false),
+        H("Highlights"), E("Also highlight", "", "Words besides your nickname, separated by commas")};
     return {};
 }
 
-/// The choices a Preferences combo box steps through (its first is the default).
-[[nodiscard]] inline std::vector<std::string> pref_choices(std::string_view label) {
-    if (label == "Cursor:") return {"Line", "Block", "Underline"};
-    if (label == "Nick completion sorted:") return {"A-Z", "Last-spoke order"};
-    if (label == "User list sorted by:") return {"A-Z, ops first", "A-Z", "Z-A, ops last", "Z-A", "Unsorted"};
-    if (label == "Show user list at:") return {"Right (upper)", "Right (lower)", "Left (upper)", "Left (lower)"};
-    if (label == "Lag meter:" || label == "Throttle meter:") return {"Graphical", "Off", "Text", "Both"};
-    if (label == "Switcher type:") return {"Tree", "Tabs"};
-    if (label == "Focus new tabs:") return {"Only requested tabs", "Always", "Never"};
-    if (label == "Placement of notices:") return {"Automatic", "In an extra tab", "In the server tab"};
-    if (label == "Show channel switcher at:") return {"Left (upper)", "Left (lower)", "Right (upper)", "Right (lower)", "Top", "Bottom", "Hidden"};
-    if (label == "Open channels in:" || label == "Open dialogs in:" || label == "Open utilities in:") return {"Tabs", "Windows"};
-    if (label == "Ban Type:") return {"*!*@*.host", "*!*@domain", "*!*user@*.host", "*!*user@domain"};
-    if (label == "Type:") return {"(Disabled)", "Wingate", "SOCKS4", "SOCKS5", "HTTP"};
-    if (label == "Use proxy for:") return {"All connections", "IRC server only", "DCC only"};
-    if (label == "Auto accept file offers:") return {"Ask for confirmation", "Browse for save folder every time", "Save without interaction"};
+/// The choices of a dropdown row (its first is the default). `fonts`: the
+/// installed monospace families, for "Font".
+[[nodiscard]] inline std::vector<std::string> pref_choices(std::string_view label, const std::vector<std::string>& fonts = {}) {
+    if (label == "Theme") {
+        std::vector<std::string> v;
+        for (const Skin& s : skins()) v.emplace_back(s.name);
+        return v;
+    }
+    if (label == "Font") return fonts;
+    if (label == "Channels") return {"Sidebar", "Tabs"};
     return {};
 }
 
@@ -388,14 +328,17 @@ struct Setting {
     return std::string{page} + "/" + std::string{label};
 }
 
-/// A page's rows with the saved values laid over the defaults.
+/// A page's rows with the saved values laid over the defaults, then the
+/// `live` ones (settings that live elsewhere in the model: the theme, the
+/// layout), by label.
 [[nodiscard]] inline std::vector<Setting> pref_rows(std::string_view page, const std::vector<std::pair<std::string, std::string>>& values,
-                                                   bool mac = false) {
+                                                   bool mac = false, const std::vector<std::pair<std::string, std::string>>& live = {}) {
     std::vector<Setting> rows = pref_page(page, mac);
     for (Setting& r : rows) {
         if (r.kind == Setting::header || r.kind == Setting::note || r.label.empty()) continue;
         const std::string k = pref_key(page, r.label);
         for (const auto& [key, v] : values) if (key == k) r.value = v;
+        for (const auto& [key, v] : live) if (key == r.label) r.value = v;
     }
     return rows;
 }
@@ -407,53 +350,49 @@ struct PrefEdit {
     std::vector<float>* xs = nullptr;   ///< written: its caret positions
 };
 
-namespace detail {
+struct PrefsState {
+    std::string page = "Appearance";
+    std::string note = "Changes apply right away.";
+    SoundsState sounds{};
+    std::vector<std::pair<std::string, std::string>> values;   ///< "Page/Label" = value: what differs from the defaults
+    std::vector<std::pair<std::string, std::string>> live;     ///< label = value, shown from the model (theme, layout)
+    std::vector<std::string> fonts;                            ///< the Font dropdown's families
+    PrefEdit edit{};
+    ScrollState scroll{};      ///< the page's; the state must live in the model
+    int open = -1;             ///< the row whose dropdown is open (-1: none)
+    int hover = -1;            ///< the dropdown row the keys are on
+    Vec2 open_at{};            ///< the dropdown's button, in the window
+};
 
-/// The colour page's swatches.
-[[nodiscard]] inline Node color_page(const Ui& u) {
-    const Look& L = u.L;
-    const auto swatch = [&](int i, bool number) {
-        const Rgb c = L.pal[i];
-        const bool light = luminance(c.to<Linear>()) >= 0.6f;
-        Node s = number ? Node(text_owned(std::to_string(i)) | font(L.ui_size * 0.7f) | fg(light ? colors::black : colors::white))
-                        : gap_box(0, 0);
-        return (node(std::move(s)) | center | size(18, 18) | bg(c) | border(1, L.ui.borders)).build();
-    };
-    const auto row16 = [&](std::string_view lbl, int from) {
-        std::vector<Node> k;
-        k.push_back(Node(label(u, lbl) | width(110)));
-        for (int i = from; i < from + 16; ++i) k.push_back(swatch(i, true));
-        return h_list(std::move(k), 3).build();
-    };
-    const auto pair = [&](std::string_view a, int ia, std::string_view b, int ib) {
-        return (h(label(u, a) | width(110), node(swatch(ia, false)), strut(40), label(u, b) | width(110), node(swatch(ib, false)))
-                | gap(3) | align(Align::center)).build();
-    };
-    return (v(h(label(u, "Color _scheme:"), node(combo(u, "pref-scheme", "ircpp (light/dark)", true, 260)),
-                node(check(u, "pref-allschemes", false, "_All schemes"))) | gap(6) | align(Align::center) | pad(6),
-              heading(u, "Text Colors"), node(row16("mIRC colors:", 0)), node(row16("Local colors:", 16)),
-              node(pair("Foreground:", COL_FG, "Background:", COL_BG)),
-              heading(u, "Selected Text") | margin(10, 0, 0, 0), node(pair("Foreground:", COL_MARK_FG, "Background:", COL_MARK_BG)),
-              heading(u, "Interface Colors") | margin(10, 0, 0, 0),
-              node(pair("New data:", COL_NEW_DATA, "Marker line:", COL_MARKER)),
-              node(pair("New message:", COL_NEW_MSG, "Away user:", COL_AWAY)),
-              node(pair("Highlight:", COL_HILIGHT, "Spell checker:", COL_SPELL)),
-              heading(u, "Color Stripping") | margin(10, 0, 0, 0),
-              node(check(u, "pref-strip", false, "Messages", true, 0)), node(check(u, "pref-strip", false, "Scrollback", true, 1)),
-              node(check(u, "pref-strip", false, "Topic", true, 2)))
-            | gap(2) | pad(6)).build();
+/// The rows of the page showing.
+[[nodiscard]] inline std::vector<Setting> pref_rows(const PrefsState& s, bool mac = false) {
+    return pref_rows(s.page, s.values, mac, s.live);
 }
 
+namespace detail {
+/// The width of a settings dropdown.
+inline constexpr float pref_combo_w = 220;
 }  // namespace detail
 
-/// One settings page: its big bold title and the grid of rows.
+/// One settings page: its title, then a card per section. Controls:
+/// id_of("pref", row) (spin arrows spin_arrow("pref", up, row)).
 [[nodiscard]] inline Node pref_page_view(const Ui& u, std::string_view title, const std::vector<Setting>& rows, const PrefEdit& ed = {}) {
     const Look& L = u.L;
+    const Chrome& k = L.ui;
+    const float small = std::round(L.ui_size * 0.85f);
+    const Rgb card_bg = L.gtk2() ? k.base : paint::raised(L);
+    const Rgb rule = L.modern() ? paint::hair(L, 0.08f) : k.borders.fade(0.5f);
     std::vector<Node> out;
-    out.push_back((h(text_owned(std::string{title}) | font(L.ui_size * 1.2f) | bold | fg(L.ui.fg)) | margin(2, 1)).build());
-    const float label_w = 230;
+    out.push_back((h(text_owned(std::string{title}) | font(L.ui_size * 1.55f) | bold | fg(k.fg)) | margin(0, 0, 6, 2)).build());
+    std::vector<Node> card;
+    const auto flush = [&] {
+        if (card.empty()) return;
+        out.push_back((v_list(std::move(card)) | fill_width() | radius(L.modern() ? 10.0f : L.skin->radius) | bg(card_bg)
+                       | border(1, L.modern() ? paint::hair(L, 0.1f) : k.borders) | clip).build());
+        card.clear();
+    };
     const auto entry_opts = [&](const Setting& r, std::size_t i) {
-        EntryOpts o{.sensitive = r.sensitive};
+        EntryOpts o{.sensitive = r.sensitive, .width = 240};
         if (static_cast<int>(i) != ed.row) return o;
         o.focused = true;
         o.caret = ed.caret;
@@ -463,111 +402,95 @@ namespace detail {
     };
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const Setting& r = rows[i];
-        const Rgb ink = r.sensitive ? L.ui.fg : L.ui.dim;
+        if (r.kind == Setting::header) {
+            flush();
+            out.push_back((h(text_owned(r.label) | font(small) | bold | fg(k.fg.fade(0.6f)))
+                           | margin(out.size() > 1 ? 14.0f : 4.0f, 0, 0, 4)).build());
+            continue;
+        }
+        const Rgb ink = r.sensitive ? k.fg : k.dim;
+        Node control = gap_box(0, 0);
         switch (r.kind) {
-            case Setting::header:
-                out.push_back((node(Node(heading(u, r.label))) | margin(i == 0 ? 0.0f : 12.0f, 0, 5, 0)).build());
-                break;
-            case Setting::toggle:
-            case Setting::toggle_right:
-                out.push_back((node(check(u, "pref", r.value == "1", r.label, r.sensitive, i)) | margin(0, 0, 0, 12)).build());
-                break;
-            case Setting::spin: {
-                const bool scale = r.label == "Window opacity:";
-                Node w = scale ? (z(box() | size(200, 4) | radius(2) | bg(L.ui.fg.fade(0.15f)) | margin(10, 0, 0, 0),
-                                    box() | size(14, 14) | pill | bg(L.ui.base) | border(1, L.ui.borders) | absolute(186, 5))
-                                  | size(200, 24)).build()
-                               : (node(spin(u, "pref", r.value, r.sensitive, i)) | width(110)).build();
-                out.push_back((h(label_c(u, r.label, ink) | width(label_w), node(std::move(w)),
-                                 label_c(u, scale ? r.value : r.unit, ink) | margin(0, 0, 0, 6))
-                               | align(Align::center) | margin(0, 0, 0, 12)).build());
-                break;
-            }
-            case Setting::entry_:
-                out.push_back((h(label_c(u, r.label, ink) | width(label_w), node(entry(u, "pref", r.value, entry_opts(r, i), i)))
-                               | align(Align::center) | margin(0, 0, 0, 12) | fill_width()).build());
-                break;
-            case Setting::file:
-                out.push_back((h(label_c(u, r.label, ink) | width(label_w), node(entry(u, "pref", r.value, entry_opts(r, i), i)),
-                                 node(button(u, "pref-browse", "Browse\u2026", {}, i)))
-                               | gap(3) | align(Align::center) | margin(0, 0, 0, 12) | fill_width()).build());
+            case Setting::toggle: case Setting::toggle_right:
+                control = switch_(u, "pref", r.value == "1", r.sensitive, i);
                 break;
             case Setting::combo_:
-                out.push_back((h(label_c(u, r.label, ink) | width(label_w), node(combo(u, "pref", r.value, r.sensitive, 0, i)))
-                               | align(Align::center) | margin(0, 0, 0, 12)).build());
+                control = combo(u, "pref", r.value, r.sensitive, detail::pref_combo_w, i);
                 break;
-            case Setting::note:
-                out.push_back((node(Node(note(u, r.label))) | margin(0, 0, 0, label_w + 12)).build());
+            case Setting::spin:
+                control = (h(node(spin(u, "pref", r.unit.empty() ? r.value : r.value + " " + r.unit, r.sensitive, i))) | width(150)).build();
                 break;
-            case Setting::alert_row: {
-                std::vector<Node> k;
-                k.push_back(Node(label_c(u, r.label, ink) | width(label_w)));
-                if (r.label.empty()) {
-                    for (const char* t : {"Channel Message", "Private Message", "Highlighted Message"})
-                        k.push_back(Node(text_owned(t) | font(L.ui_size * 0.833f) | bold | fg(L.ui.fg) | width(120)));
-                } else {
-                    for (std::size_t j = 0; j < 3; ++j) {
-                        const std::size_t id = i * 3 + j;
-                        Node c = (h(node(check_box(u, j < r.value.size() && r.value[j] == '1', u.hov("pref-alert", id), true, false)))
-                                  | width(120) | center).build();
-                        c.style().id = node_id("pref-alert", id);
-                        c.style().cursor = CursorShape::arrow;
-                        k.push_back(std::move(c));
-                    }
-                }
-                out.push_back((h_list(std::move(k)) | align(Align::center) | margin(0, 0, 4, 12)).build());
+            case Setting::entry_: case Setting::file:
+                control = entry(u, "pref", r.value, entry_opts(r, i), i);
                 break;
-            }
-            case Setting::swatches:
-                out.push_back(detail::color_page(u));
-                break;
+            default: break;
         }
+        std::vector<Node> words;
+        words.push_back(Node(label_c(u, r.label, ink) | wrap_text));
+        if (!r.help.empty()) words.push_back(Node(text_owned(r.help) | font(small) | fg(k.fg.fade(0.55f)) | wrap_text));
+        if (!card.empty()) card.push_back((h(box() | height(1) | grow() | bg(rule)) | pad(0, 0, 0, 14) | fill_width()).build());
+        card.push_back((h(v_list(std::move(words), 2) | grow(1, 1) | min_size(0, 0), node(std::move(control)))
+                        | gap(16) | align(Align::center) | pad(9, 14) | min_size(0, 46) | fill_width()).build());
     }
-    return (v_list(std::move(out), 2) | pad(6, 10, 6, 6) | fill_width()).build();
+    flush();
+    return (v_list(std::move(out), 8) | pad(22, 26, 26, 26) | fill_width()).build();
 }
 
-struct PrefsState {
-    std::string page = "Appearance";
-    std::string note = "Changes are applied and saved as you make them.";
-    SoundsState sounds{};
-    std::vector<std::pair<std::string, std::string>> values;   ///< "Page/Label" = value: what differs from the defaults
-    PrefEdit edit{};
-    ScrollState scroll{};      ///< the page's; the state must live in the model
-};
-
+/// The Settings window: the pages down the side, the page beside them, the
+/// open dropdown over it all.
 [[nodiscard]] inline Node preferences(const Ui& u, const PrefsState& s, bool mac = false) {
     const Look& L = u.L;
-    // the category tree: headings can't be selected; pages indented under them
-    std::vector<Node> tree;
-    tree.push_back((h(text<"Categories"> | font(L.ui_size) | bold | fg(L.ui.fg)) | pad(4, 6, 5, 6) | fill_width()).build());
-    tree.push_back(hline(L.ui.fg.fade(0.18f)));
+    const Chrome& k = L.ui;
+    const std::vector<Setting> rows = pref_rows(s, mac);
+    // the sidebar
+    std::vector<Node> side;
+    side.push_back((h(node(logo(26)), text<"Settings"> | font(L.ui_size * 1.15f) | bold | fg(k.fg))
+                    | gap(9) | align(Align::center) | pad(2, 6, 14, 6)).build());
     std::size_t idx = 0;
     for (const auto& [group, pages] : pref_categories()) {
-        tree.push_back((h(node(arrow_icon('d', L.ui.fg.fade(0.7f), 16)), label(u, group)) | gap(2) | align(Align::center)
-                        | pad(4, 6, 3, 2)).build());
+        if (!group.empty()) side.push_back(Node(text_owned(group) | font(L.ui_size * 0.85f) | bold | fg(k.fg.fade(0.55f)) | margin(10, 0, 4, 8)));
         for (const auto& p : pages) {
-            const bool sel = p == s.page;
-            Node r = (h(label_c(u, p, sel ? L.ui.selected_fg : L.ui.text)) | align(Align::center) | pad(4, 6, 3, 37)
-                      | fill_width() | bg(sel ? L.ui.selected_bg : u.hov("pref-cat", idx) ? L.ui.fg.fade(0.06f) : L.ui.base.fade(0.0f))).build();
+            const bool sel = p == s.page, hov = u.hov("pref-cat", idx);
+            const Rgb ink = sel && L.modern() ? k.selected_bg : sel ? k.selected_fg : k.fg;
+            const Rgb fill = sel ? (L.modern() ? k.selected_bg.fade(L.dark ? 0.22f : 0.13f) : k.selected_bg)
+                           : hov ? k.fg.fade(0.06f) : k.bg.fade(0.0f);
+            Node r = (h(h(text_owned(std::string{pref_icon(p)}) | glyph_size(L.ui_size) | fg(ink.fade(sel ? 1.0f : 0.7f))) | center | width(18),
+                        label_c(u, p, ink))
+                      | gap(8) | align(Align::center) | pad(0, 10) | height(32) | fill_width() | radius(L.modern() ? 7.0f : L.skin->radius)
+                      | bg(fill)).build();
             r.style().id = node_id("pref-cat", idx);
-            tree.push_back(std::move(r));
+            r.style().cursor = CursorShape::arrow;
+            side.push_back(std::move(r));
             ++idx;
         }
     }
-    Node cats = frame(u, (v_list(std::move(tree)) | width(170) | fill_height() | bg(L.ui.base)).build());
-    Node scrolled = (v(node(pref_page_view(u, s.page, pref_rows(s.page, s.values, mac), s.edit)) | min_size(0, 0)) | align(Align::start)
+    side.push_back(spacer());
+    side.push_back((node(button(u, "pref-close", "Done", {.is_default = true, .min_width = 0}))
+                    | fill_width()).build());
+    Node sidebar = (v_list(std::move(side), 3) | pad(16, 12) | width(196) | fill_height()
+                    | bg(L.modern() ? mix(k.bg, k.fg, L.dark ? 0.03f : 0.025f) : k.bg)).build();
+    // the page
+    Node scrolled = (v(node(pref_page_view(u, s.page, rows, s.edit)) | min_size(0, 0)) | align(Align::start)
                      | scroll(s.scroll) | grow(1, 1) | min_size(0, 0) | clip).build();
     scrolled.style().id = node_id("pref-area");
-    Node page = s.page == "Sounds"
-        ? frame(u, (v(h(text<"Sounds"> | font(L.ui_size * 1.2f) | bold | fg(L.ui.fg)) | margin(8, 7, 0, 7),
-                      node(sounds_page(u, s.sounds)) | grow(1, 1) | min_size(0, 0)) | fill_both() | bg(L.ui.bg)).build())
-        : frame(u, (h(node(std::move(scrolled)),
-                      node(s.scroll.scrollable_y() ? vscrollbar(u, s.scroll, L.ui.fg, L.ui.bg, "pref-sb") : Node(gap_box(0, 0))))
-                    | align(Align::stretch) | fill_both() | bg(L.ui.bg)).build());
-    return (v(h(node(std::move(cats)), node(std::move(page)) | grow(1, 1) | min_size(0, 0)) | gap(4) | grow(1, 1) | min_size(0, 0),
-              h(dim_label(u, s.note) | grow(), node(button(u, "pref-close", "_Close", {.is_default = true, .min_width = 85})))
-                  | gap(8) | align(Align::center))
-            | gap(5) | pad(6) | fill_both() | bg(L.ui.bg)).build();
+    Node page = (h(node(std::move(scrolled)),
+                   node(s.scroll.scrollable_y() ? vscrollbar(u, s.scroll, k.fg, k.bg, "pref-sb") : Node(gap_box(0, 0))))
+                 | align(Align::stretch) | grow(1, 1) | min_size(0, 0) | fill_height() | bg(k.bg)).build();
+    Node body = (h(node(std::move(sidebar)), node(paint::separator(L, true)), node(std::move(page))) | fill_both() | bg(k.bg)).build();
+    if (s.open < 0 || s.open >= static_cast<int>(rows.size())) return body;
+    // the open dropdown, under its button (above it when there's no room)
+    const Setting& r = rows[static_cast<std::size_t>(s.open)];
+    const std::vector<std::string> choices = pref_choices(r.label, s.fonts);
+    const float row_h = std::round(L.ui_size * 1.25f) + 10, pad_ = L.modern() ? 10.0f : 2.0f;
+    const float list_h = static_cast<float>(std::min<std::size_t>(choices.size(), 10)) * row_h + pad_;
+    const float under = s.open_at.y + L.skin->control_h + 4;
+    float y = under;
+    if (u.c.size.y > 0 && under + list_h > u.c.size.y - 6) y = std::max(6.0f, s.open_at.y - list_h - 4);
+    float x = s.open_at.x;
+    if (u.c.size.x > 0) x = std::clamp(x, 6.0f, std::max(6.0f, u.c.size.x - detail::pref_combo_w - 6));
+    return (z(node(std::move(body)) | size(pct(100), pct(100)),
+              node(dropdown_list(u, "pref-dd", choices, r.value, detail::pref_combo_w, s.hover)) | absolute(x, y))
+            | fill_both()).build();
 }
 
 // ── Channel List ────────────────────────────────────────────────────────
@@ -694,35 +617,89 @@ struct ChannelListState {
 /// Where ircpp lives.
 inline constexpr std::string_view website = "https://github.com/1ay1/ircpp";
 
-/// The About box: the logo, the name, what it is, where it lives.
-/// The link is "about-link"; the buttons are "about-btn" 0..2.
-[[nodiscard]] inline Node about(const Ui& u, std::string_view version = "0.1.0") {
+/// The MIT License, as ircpp ships it.
+inline constexpr std::string_view license_text =
+    "Copyright \u00a9 2026 Ayush Bhat\n\n"
+    "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated "
+    "documentation files (the \u201cSoftware\u201d), to deal in the Software without restriction, including without "
+    "limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the "
+    "Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\n"
+    "The above copyright notice and this permission notice shall be included in all copies or substantial portions "
+    "of the Software.\n\n"
+    "THE SOFTWARE IS PROVIDED \u201cAS IS\u201d, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT "
+    "LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT "
+    "SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN "
+    "ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR "
+    "OTHER DEALINGS IN THE SOFTWARE.";
+
+/// The About window: three pages behind a segmented control ("about-tab"
+/// 0..2): ircpp itself, who made what it's built on, the license. The
+/// link is "about-link", Close is "about-btn" 2. `sc`: the License page's
+/// scroll ("about-area").
+[[nodiscard]] inline Node about(const Ui& u, int page = 0, const ScrollState* sc = nullptr, std::string_view version = "0.1.0") {
     const Look& L = u.L;
-    const Rgb dim = L.ui.fg.fade(0.62f);
-    const bool hot = u.hov("about-link");
-    const Rgb acc = L.ui.selected_bg;
+    const Chrome& k = L.ui;
+    const Rgb dim = k.fg.fade(0.6f);
+    const float small = std::round(L.ui_size * 0.88f);
+    const Rgb acc = k.selected_bg;
     const Rgb link_ink = L.dark ? (luma(acc) > 0.45f ? acc : shade(acc, 1.3f)) : (luma(acc) > 0.4f ? shade(acc, 0.7f) : acc);
-    // the link: the accent, underlined under the pointer (a hand over it)
-    const std::string shown{website.substr(8)};
-    Node label_ = hot ? Node(text_owned(shown) | font(L.ui_size) | fg(link_ink) | underline)
-                      : Node(text_owned(shown) | font(L.ui_size) | fg(link_ink));
-    Node link = (h(node(std::move(label_))) | pad(2, 4)).build();
-    link.style().id = node_id("about-link");
-    link.style().cursor = CursorShape::pointer;
-    Node head = (v(node(logo(64)),
-                   text<"ircpp"> | font(L.ui_size * 1.6f) | bold | fg(L.ui.fg) | margin(6, 0, 0, 0),
-                   text_owned(std::format("version {}", version)) | font(L.ui_size * 0.9f) | fg(dim),
-                   text<"An IRC client in C++, drawn with mayag."> | font(L.ui_size) | fg(L.ui.fg) | wrap_text | text_center
-                       | margin(8, 0, 0, 0),
-                   node(std::move(link)),
-                   text<"\u00a9 2026 Ayush Bhat \u00b7 MIT License"> | font(L.ui_size * 0.85f) | fg(dim) | wrap_text | text_center)
-                 | gap(2) | align(Align::center) | pad(10, 12, 10, 12) | fill_width()).build();
-    return (v(spacer(), node(std::move(head)), spacer(),
-              node(hline(L.ui.fg.fade(0.14f))),
-              h(node(button(u, "about-btn", "C_redits", {.min_width = 80}, 0)), node(button(u, "about-btn", "_License", {.min_width = 80}, 1)),
-                spacer(), node(button(u, "about-btn", "_Close", {.is_default = true, .min_width = 80}, 2)))
-                  | gap(6) | pad(8) | fill_width() | align(Align::center))
-            | fill_both() | bg(L.ui.bg)).build();
+    const auto card = [&](Node n) {
+        return (node(std::move(n)) | fill_width() | radius(10) | bg(L.gtk2() ? k.base : paint::raised(L))
+                | border(1, L.gtk2() ? k.borders : paint::hair(L, 0.1f))).build();
+    };
+    Node body = gap_box(0, 0);
+    if (page == 1) {
+        // Credits: people and the things ircpp stands on
+        const auto entry = [&](std::string_view what, std::string_view who) {
+            return (h(text_owned(std::string{what}) | font(L.ui_size) | fg(k.fg) | grow(1, 1) | min_size(0, 0),
+                      text_owned(std::string{who}) | font(L.ui_size) | fg(dim))
+                    | gap(12) | align(Align::center) | pad(8, 14) | fill_width()).build();
+        };
+        const auto rule = [&] { return (h(box() | height(1) | grow() | bg(paint::hair(L, 0.08f))) | pad(0, 0, 0, 14) | fill_width()).build(); };
+        body = (v(text<"Made by"> | font(small) | bold | fg(dim) | margin(0, 0, 0, 4),
+                  node(card((v(node(entry("Ayush Bhat", "design and code"))) | fill_width()).build())),
+                  text<"Built on"> | font(small) | bold | fg(dim) | margin(10, 0, 0, 4),
+                  node(card((v(node(entry("mayag", "the GPU UI")), node(rule()), node(entry("jaal", "the app runtime")), node(rule()),
+                               node(entry("OpenSSL", "TLS")), node(rule()), node(entry("IRC", "RFC 1459, 2812 and IRCv3")))
+                              | fill_width()).build())))
+                | gap(6) | pad(16, 20) | fill_width()).build();
+    } else if (page == 2) {
+        // License: the full text, scrolled
+        Node text_ = (v(text<"MIT License"> | font(L.ui_size * 1.15f) | bold | fg(k.fg),
+                        text_owned(std::string{license_text}) | font(small) | fg(k.fg.fade(0.85f)) | wrap_text)
+                      | gap(10) | pad(16, 18) | fill_width()).build();
+        if (sc != nullptr) {
+            Node area = (v(node(std::move(text_))) | align(Align::start) | scroll(*sc) | grow(1, 1) | min_size(0, 0) | clip).build();
+            area.style().id = node_id("about-area");
+            body = (z(node(std::move(area)) | size(pct(100), pct(100)), node(vscroll_indicator(u, *sc, k.fg, {})))
+                    | grow(1, 1) | min_size(0, 0) | fill_width()).build();
+        } else body = std::move(text_);
+        body = (v(node(card((v(node(std::move(body)) | grow(1, 1) | min_size(0, 0)) | fill_both() | clip).build())) | grow(1, 1) | min_size(0, 0))
+                | pad(12, 16) | grow(1, 1) | min_size(0, 0) | fill_width()).build();
+    } else {
+        // About: the logo, the name, what it is, where it lives
+        const bool hot = u.hov("about-link");
+        const std::string shown{website.substr(8)};
+        Node label_ = hot ? Node(text_owned(shown) | font(L.ui_size) | fg(link_ink) | underline)
+                          : Node(text_owned(shown) | font(L.ui_size) | fg(link_ink));
+        Node link = (h(node(std::move(label_))) | pad(3, 8) | radius(6) | bg(hot ? acc.fade(0.1f) : k.bg.fade(0.0f))).build();
+        link.style().id = node_id("about-link");
+        link.style().cursor = CursorShape::pointer;
+        body = (v(node(logo(72)),
+                  text<"ircpp"> | font(L.ui_size * 1.75f) | bold | fg(k.fg) | margin(8, 0, 0, 0),
+                  h(text_owned(std::format("Version {}", version)) | font(small) | fg(dim)) | pad(2, 9) | radius(9)
+                      | bg(k.fg.fade(0.07f)) | margin(2, 0, 0, 0),
+                  text<"A fast, friendly IRC client."> | font(L.ui_size) | fg(k.fg) | wrap_text | text_center | margin(10, 0, 0, 0),
+                  node(std::move(link)),
+                  text<"\u00a9 2026 Ayush Bhat \u00b7 MIT License"> | font(small) | fg(dim) | wrap_text | text_center | margin(6, 0, 0, 0))
+                | gap(3) | align(Align::center) | pad(6, 16) | fill_width()).build();
+        body = (v(spacer(), node(std::move(body)), spacer()) | grow(1, 1) | min_size(0, 0) | fill_width()).build();
+    }
+    return (v(node(notebook_tabs(u, "about-tab", {"About", "Credits", "License"}, static_cast<std::size_t>(page))) | margin(14, 0, 0, 0),
+              node(std::move(body)) | grow(1, 1) | min_size(0, 0),
+              h(spacer(), node(button(u, "about-btn", "Close", {.is_default = true, .min_width = 88}, 2)))
+                  | pad(0, 16, 14, 16) | fill_width())
+            | fill_both() | bg(k.bg)).build();
 }
 
 }  // namespace ircpp::ui

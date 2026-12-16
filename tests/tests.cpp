@@ -82,9 +82,9 @@ int main() {
         ok(!has_id(button(u, "ok", "_OK", {.sensitive = false}), node_id("ok")), "an insensitive button can't be clicked");
         ok(has_id(check(u, "opt", true, "x", true, 3), node_id("opt", 3)), "an indexed check names id_of(id, i)");
         const auto menus = main_menu({});
-        ok(menus.size() == 6 && mnemonic_strip(menus[1].title) == "View", "six menus, View second (Usermenu off)");
-        ok(has_id(menubar(u, "mb", menus, -1), node_id("mb", 5)), "every menu title is clickable");
-        ok(main_menu({.usermenu = true}).size() == 7, "gui_usermenu adds the Usermenu");
+        ok(menus.size() == 5 && mnemonic_strip(menus[1].title) == "View", "five menus, View second (Usermenu off)");
+        ok(has_id(menubar(u, "mb", menus, -1), node_id("mb", 4)), "every menu title is clickable");
+        ok(main_menu({.usermenu = true}).size() == 6, "gui_usermenu adds the Usermenu");
 
         std::vector<ChanItem> chans{{"Libera", ChanKind::server}, {"#ircpp", ChanKind::channel, 0},
                                     {"OFTC", ChanKind::server, -1, Activity::none, 0, 0, true}, {"#hidden", ChanKind::channel, 2}};

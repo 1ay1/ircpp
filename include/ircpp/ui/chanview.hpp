@@ -110,6 +110,36 @@ struct ChanItem {
 
         std::vector<Node> cells;
         const bool child = c.parent >= 0;
+        if (L.modern()) {
+            // a server is a small heading with its fold chevron; a channel an inset pill
+            if (c.kind == ChanKind::server) {
+                Node ex = chevron(c.collapsed ? 'r' : 'd', ink.fade(0.5f), 14);
+                Node exw = (h(node(std::move(ex))) | center | size(18, 18)).build();
+                exw.style().id = node_id(id_exp, static_cast<std::size_t>(i));
+                cells.push_back((text_owned(chan_label(L, c)) | font(std::round(L.ui_size * 0.85f)) | bold
+                                 | fg(sel ? plain : ink.fade(0.6f)) | ellipsis | grow(1, 1) | min_size(0, 0)).build());
+                cells.push_back(std::move(exw));
+            } else {
+                cells.push_back((text_owned(c.name) | font(L.list_font()) | fg(ink) | ellipsis | grow(1, 1) | min_size(0, 0)).build());
+                if (c.unread > 0 && L.prefs.tab_unread) {
+                    // the count in a pill: the accent when you were mentioned
+                    const bool loud = c.mentions > 0;
+                    const std::string n = std::to_string(loud ? c.mentions : c.unread);
+                    cells.push_back((h(text_owned(n) | font(std::round(L.ui_size * 0.8f)) | bold
+                                       | fg(loud ? L.ui.selected_fg : L.list_fg().fade(0.7f)))
+                                     | center | pad(0, 6) | height(17) | min_size(17, 17) | pill
+                                     | bg(loud ? L.ui.selected_bg : L.list_fg().fade(0.1f))).build());
+                }
+            }
+            const bool head = c.kind == ChanKind::server;
+            Node pillrow = (h_list(std::move(cells)) | align(Align::center) | pad(0, 8, 0, head ? 10.0f : 12.0f) | height(row_h)
+                            | fill_width() | radius(6)
+                            | bg(sel ? L.list_sel_bg() : hov ? L.list_fg().fade(0.06f) : L.list_bg().fade(0.0f))).build();
+            Node r = (h(node(std::move(pillrow))) | pad(0, 6) | fill_width()).build();
+            r.children().front().style().id = node_id(id, static_cast<std::size_t>(i));
+            rows.push_back(std::move(r));
+            continue;
+        }
         if (child) cells.push_back(gap_box(17, 1));
         if (c.kind == ChanKind::server) {
             Node ex = arrow_icon(c.collapsed ? 'r' : 'd', ink.fade(0.8f), 16);

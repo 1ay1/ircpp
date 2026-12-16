@@ -487,7 +487,9 @@ struct LinkSink {
     // the separator, the whole height of the box
     if (L.prefs.indent && L.prefs.show_sep) {
         const float x = indent - std::floor((space + 1) / 2);
-        if (L.prefs.thin_sep)
+        if (L.modern())
+            layers.push_back((box() | size(px(1), pct(100)) | bg(L.pal.fg().fade(0.09f)) | absolute(x, 0)).build());
+        else if (L.prefs.thin_sep)
             layers.push_back((box() | size(px(1), pct(100)) | bg(hex(0x8e8e9f)) | absolute(x, 0)).build());
         else
             layers.push_back((h(box() | width(1) | fill_height() | bg(hex(0x111111)),
@@ -508,6 +510,9 @@ struct LinkSink {
         layers.push_back((v(spacer(), h(spacer(), node(std::move(pill)))) | pad(4) | size(pct(100), pct(100)) | absolute(0, 0)).build());
     }
     Node area = (z(std::move(layers)) | grow(1, 1) | min_size(0, 0) | fill_height()).build();
+    if (L.modern())
+        return (h(node(std::move(area)) | pad(0, 0, 0, 4), node(vscrollbar(u, s.scroll, L.pal.fg(), L.pal.bg(), std::string{id} + "-sb")))
+                | fill_both() | bg(L.pal.bg())).build();
     if (L.overlay_scrollbars) return frame(u, (node(std::move(area)) | fill_both() | bg(L.pal.bg())).build());
     return frame(u, (h(node(std::move(area)), node(vscrollbar(u, s.scroll, L.ui.fg, L.ui.bg, std::string{id} + "-sb")))
                      | fill_both() | bg(L.pal.bg())).build());

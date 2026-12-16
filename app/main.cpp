@@ -55,6 +55,7 @@ template <class... F> struct overloaded : F... { using F::operator()...; };
 
 namespace {
 Vec2 g_pointer{};   ///< the last pointer position: where a right-click menu opens (input is single-threaded)
+Vec2 g_child_pointer{};   ///< ... in the other windows: where a dropdown opens
 
 /// What the command line asked for; init() starts the model from it.
 struct Startup {
@@ -112,6 +113,7 @@ struct ClientApp {
     static Look look_of(const Model& m) {
         Look L = Look::of(m.theme, m.dark);
         L.prefs = m.prefs;
+        L.text_size = m.prefs.text_size;
         return L;
     }
     static Theme theme(const Model& m) { return look_of(m).theme(); }
@@ -140,9 +142,17 @@ struct ClientApp {
         u.scrolls = &m.scrolls;
         if (std::getenv("IRCPP_TRACE") != nullptr)
             std::fprintf(stderr, "view %llu at %.0fx%.0f\n", static_cast<unsigned long long>(id), u.c.size.x, u.c.size.y);
-        if (id == network_edit_window) return network_edit(u, m.netedit);
-        if (const auto t = tool_of(id)) return tools::view(u, m, *t);
-        return network_list(u, m.netlist);
+        if (id == network_edit_window) return roomy(L, network_edit(u, m.netedit));
+        if (const auto t = tool_of(id)) {
+            if (*t == Tool::preferences || *t == Tool::about) return tools::view(u, m, *t);
+            return roomy(L, tools::view(u, m, *t));
+        }
+        return roomy(L, network_list(u, m.netlist));
+    }
+    /// Modern windows keep their content off the edges.
+    static Node roomy(const Look& L, Node n) {
+        if (!L.modern()) return n;
+        return (v(node(std::move(n)) | grow(1, 1) | min_size(0, 0)) | pad(8, 10) | fill_both() | bg(L.ui.bg)).build();
     }
 
     static Sub subscribe(const Model& m) {
@@ -223,6 +233,8 @@ struct ClientApp {
             return e.window == network_edit_window ? Msg{msg::EditClose{}} : Msg{msg::NetClose{}};
         }
         if (const auto* k = std::get_if<KeyEvent>(&e.event)) return msg::WinKey{e.window, k->key, k->mods};
+        if (const auto* mv = std::get_if<MouseMove>(&e.event)) { g_child_pointer = mv->position; return std::nullopt; }
+        if (const auto* md = std::get_if<MouseDown>(&e.event)) { g_child_pointer = md->position; return std::nullopt; }
         if (const auto* t = std::get_if<TextEvent>(&e.event)) {
             if (t->text.empty() || t->mods.ctrl || t->mods.super) return std::nullopt;
             return msg::WinText{e.window, t->text};
@@ -387,6 +399,7 @@ private:
         const bool same = b.i == m.win.menu_open;
         nav::close_popup(m.win);
         nav::close_menus(m.win);
+        for (const char* k : {"menu", "submenu", "submenu2"}) m.scrolls.erase(k);
         if (!same) m.win.menu_open = b.i;
         return {};
     }
@@ -617,9 +630,9 @@ private:
                     const std::string c = tools::expand_codes(r[1], tools::codes_here(m));
                     return apply(m, m.client.input(here, c.starts_with('/') ? c : "/" + c, now()));
                 }
-        if (l == "Network List" || l == "Server Tab" || l == "Server Window") open_netlist(m);
+        if (l == "Network List" || l.starts_with("Networks") || l == "Server Tab" || l == "Server Window") open_netlist(m);
         else if (l == "Quit") return quit(m);
-        else if (l == "Close") return apply(m, m.client.close(here, now()));
+        else if (l == "Close" || l == "Close Tab") return apply(m, m.client.close(here, now()));
         else if (l == "Disconnect" && s) return apply(m, m.client.disconnect(s->server, {}, now()));
         else if (l == "Reconnect" && s) return apply(m, m.client.connect(s->server, now()));
         else if (l.starts_with("Join a Channel") || l.starts_with("Join Channel") || l == "Channel Tab" || l == "Channel Window")
@@ -638,6 +651,7 @@ private:
         }
         else if (l == "Tabs") ms.tree = false;
         else if (l == "Tree") ms.tree = true;
+        else if (l == "Channel Tabs") ms.tree = !ms.tree;
         else if (l == "Off") ms.meters = 0;
         else if (l == "Graph") ms.meters = 1;
         else if (l == "Text") ms.meters = 2;
@@ -656,7 +670,7 @@ private:
         else if (l == "Hide Version") ms.hide_version = !ms.hide_version;
         else if (l.starts_with("Edit This Menu")) return list("usermenu");
         // the Settings menu
-        else if (l == "Preferences") return tool(Tool::preferences);
+        else if (l.starts_with("Preferences") || l.starts_with("Settings")) return tool(Tool::preferences);
         else if (l == "Auto Replace") return list("replace");
         else if (l == "CTCP Replies") return list("ctcpreply");
         else if (l == "Dialog Buttons") return list("dlgbuttons");
@@ -672,7 +686,7 @@ private:
         else if (l == "Direct Chat") return tool(Tool::dcc_chat);
         else if (l == "File Transfers") return tool(Tool::transfers);
         else if (l == "Friends List") return tool(Tool::friends);
-        else if (l == "Ignore List") return tool(Tool::ignore_list);
+        else if (l == "Ignore List" || l == "Ignored Users") return tool(Tool::ignore_list);
         else if (l == "Mentions") return tool(Tool::mentions);
         else if (l == "Plugins and Scripts" || l.starts_with("Load Plugin")) return tool(Tool::plugins);
         else if (l == "Raw Log") return tool(Tool::raw_log);
@@ -683,13 +697,14 @@ private:
             const std::string name = s ? s->name : "ircpp";
             tools::ask(m, Ask::save_text, "Save Text - ircpp", "Save to:", std::format("~/{}.txt", name.empty() ? "ircpp" : name));
         }
-        else if (l.starts_with("Search Text")) tools::ask(m, Ask::search, "Search Text - ircpp", "Find:", m.tools.search);
+        else if (l.starts_with("Search Text") || l.starts_with("Find"))
+            tools::ask(m, Ask::search, "Find - ircpp", "Find:", m.tools.search);
         else if (l == "Search Next") search(m, -1);
         else if (l == "Search Previous") search(m, 1);
         else if (l.starts_with("Jump To")) return tool(Tool::jump_to);
         // Help
         else if (l == "Contents") (void)desktop::open_url("https://github.com/1ay1/ircpp#readme");
-        else if (l == "About") return tool(Tool::about);
+        else if (l == "About" || l == "About ircpp") return tool(Tool::about);
         return {};
     }
 
@@ -880,7 +895,7 @@ private:
     static void after_edit(Model& m) {
         SessionView& sv = m.win.sess;
         const std::string& t = sv.input.text;
-        sv.cmd_open = !t.empty() && t[0] == '/' && t.find(' ') == std::string::npos;
+        sv.cmd_open = m.cmd_hints && !t.empty() && t[0] == '/' && t.find(' ') == std::string::npos;
         CmdPopupState& cp = sv.cmd;
         cp.items.clear();
         cp.hint.clear();
@@ -1377,6 +1392,11 @@ std::optional<Msg> ClientApp::on(const Model& m, const Clicked& c) {
         if (const int i = which(c.node, "tab", nrows); i >= 0) return msg::TabMenu{i, g_pointer};
         if (c.node == node_id("chat")) return msg::ChatMenu{g_pointer};
     }
+    // a long menu's scroll arrows
+    for (const auto& [sid, st] : m.scrolls) {
+        if (c.node == node_id(sid + "-up")) return msg::ScrollList{node_id(sid + "-area"), 90};
+        if (c.node == node_id(sid + "-down")) return msg::ScrollList{node_id(sid + "-area"), -90};
+    }
     if (w.popup_at) {
         if (const int i = which(c.node, "popup", static_cast<int>(w.popup.size())); i >= 0) return msg::PopupRow{0, i};
         if (const int i = which(c.node, "popup-sub", 64); i >= 0) return msg::PopupRow{1, i};
@@ -1401,7 +1421,10 @@ std::optional<Msg> ClientApp::on(const Model& m, const Clicked& c) {
     if (const int k = which(c.node, "chat-url", static_cast<int>(w.sess.chat.urls.size())); k >= 0) return msg::OpenLink{k};
     // the windows the menus open
     if (c.button == MouseButton::left)
-        if (const auto h = tools::hit(m, c.node, c.count)) return *h;
+        if (auto h = tools::hit(m, c.node, c.count)) {
+            h->at = g_child_pointer - c.local;   // the control's top-left in its window
+            return *h;
+        }
     // the Network List window
     if (const int i = which(c.node, "nl-net", static_cast<int>(m.netlist.networks.size())); i >= 0) return msg::NetPick{i, c.count >= 2};
     if (const int i = which(c.node, "nl-user", 4); i >= 0) return msg::FocusField{static_cast<Field>(static_cast<int>(Field::nick1) + i)};
@@ -1537,14 +1560,7 @@ ClientApp::Cmd ClientApp::handle(Model& m, msg::KeyDown k) {
 
 namespace {
 
-std::shared_ptr<typo::FontStack> fonts() {
-    static auto f = [] {
-        auto s = typo::system::default_stack(typo::FontConfig{.mode = typo::RenderMode::hybrid, .atlas_size = 1024});
-        (void)typo::system::attach_family(*s, FontFamily::mono);   // the chat font
-        return s;
-    }();
-    return f;
-}
+std::shared_ptr<typo::FontStack> fonts() { return app_fonts(); }
 
 int render_png(Model m, Vec2 size, float dpi, const std::string& out) {
     (void)ClientApp::update(m, msg::Second{});   // settle the view
@@ -1634,8 +1650,9 @@ int self_check(AppConfig cfg) {
         }
         app.tick();
         ok(M().win.sess.chat.scroll.scrollable_y(), "the chat scrolls");
-        app.click(node_id("chat-sb", 1));
-        ok(!M().win.sess.chat.scroll.at_bottom(), "the up stepper scrolls up");
+        if (ClientApp::look_of(M()).gtk2()) app.click(node_id("chat-sb", 1));
+        else if (const auto r = app.host().node_rect(node_id("chat"))) { app.window().scroll(r->center(), {0, 120}); app.tick(); }
+        ok(!M().win.sess.chat.scroll.at_bottom(), "the up stepper (or the wheel) scrolls up");
         if (const auto r = app.host().node_rect(node_id("chat-sb", 0))) {
             app.window().press(r->center());
             app.tick();
@@ -1757,19 +1774,34 @@ int self_check(AppConfig cfg) {
         app.send(msg::CloseTool{Tool::url_grabber});
 
         app.send(msg::OpenTool{Tool::preferences});
-        ok(tools::is_open(M(), Tool::preferences), "Preferences opens");
+        ok(tools::is_open(M(), Tool::preferences), "Settings opens");
         {
+            const auto row_of = [&](std::string_view label) {
+                const auto rows = pref_rows(M().tools.prefs);
+                for (std::size_t r = 0; r < rows.size(); ++r) if (rows[r].label == label) return static_cast<int>(r);
+                return -1;
+            };
             const bool was = M().prefs.color_nicks;
-            const auto rows = pref_rows("Appearance", M().tools.prefs.values);
-            int row = -1;
-            for (std::size_t r = 0; r < rows.size(); ++r) if (rows[r].label == "Colored nick names") row = static_cast<int>(r);
+            const int row = row_of("Colored nicknames");
             in(window_of(Tool::preferences), node_id("pref", static_cast<std::size_t>(row)));
-            ok(M().prefs.color_nicks != was, "a Preferences toggle changes the look at once");
+            ok(M().prefs.color_nicks != was, "a Settings switch changes the look at once");
             in(window_of(Tool::preferences), node_id("pref", static_cast<std::size_t>(row)));
             ok(M().prefs.color_nicks == was, "and back");
+            // the Theme dropdown: it opens, a pick applies, it closes
+            in(window_of(Tool::preferences), node_id("pref", static_cast<std::size_t>(row_of("Theme"))));
+            ok(M().tools.prefs.open == row_of("Theme"), "a dropdown opens its list");
+            in(window_of(Tool::preferences), node_id("pref-dd", 1));
+            ok(M().tools.prefs.open < 0 && M().theme == std::string{skins()[1].id}, "a pick in it applies the theme");
+            in(window_of(Tool::preferences), node_id("pref", static_cast<std::size_t>(row_of("Theme"))));
+            in(window_of(Tool::preferences), node_id("pref-dd", 0));
+            ok(M().theme == std::string{skins()[0].id}, "and back");
+            const float size_was = M().prefs.text_size;
+            in(window_of(Tool::preferences), spin_arrow("pref", true, static_cast<std::size_t>(row_of("Text size"))));
+            ok(M().prefs.text_size == size_was + 1, "the text size stepper grows the chat text");
+            in(window_of(Tool::preferences), spin_arrow("pref", false, static_cast<std::size_t>(row_of("Text size"))));
         }
         in(window_of(Tool::preferences), node_id("pref-close"));
-        ok(!tools::is_open(M(), Tool::preferences), "Close closes Preferences");
+        ok(!tools::is_open(M(), Tool::preferences), "Done closes Settings");
 
         app.send(msg::OpenTool{Tool::ignore_list});
         in(window_of(Tool::ignore_list), node_id("ig-btn", 0));

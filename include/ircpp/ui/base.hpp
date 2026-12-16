@@ -46,6 +46,10 @@ struct Ui {
 
     /// The scroll state of list `id` (made on first use), or null without a model.
     [[nodiscard]] const ScrollState* scroll_for(std::string_view id) const {
+        return scroll_mut(id);
+    }
+    /// The same, for views that keep a row in sight (menus, dropdowns).
+    [[nodiscard]] ScrollState* scroll_mut(std::string_view id) const {
         if (scrolls == nullptr) return nullptr;
         auto it = scrolls->find(id);
         if (it == scrolls->end()) it = scrolls->emplace(std::string{id}, ScrollState{}).first;

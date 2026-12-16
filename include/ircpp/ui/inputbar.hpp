@@ -28,6 +28,18 @@ struct ModeState {
 [[nodiscard]] inline Node topic_bar(const Ui& u, std::string_view id, std::string_view id_modes,
                                     std::string_view topic, bool show_modes, const ModeState& ms = {},
                                     bool editable = true) {
+    if (u.L.modern()) {
+        // a header over the chat: the topic, one line, in the chat's colours
+        const Look& L = u.L;
+        Node t = topic.empty() ? Node(text<"No topic"> | font(L.ui_size) | italic | fg(L.pal.fg().fade(0.45f)))
+                               : Node(text_owned(strip_irc(topic)) | font(L.ui_size) | fg(L.pal.fg().fade(0.8f)) | ellipsis
+                                      | grow(1, 1) | min_size(0, 0));
+        Node bar = (h(node(std::move(t))) | align(Align::center) | pad(0, 14) | height(std::round(L.ui_size * 1.25f) + 18)
+                    | fill_width() | bg(L.pal.bg()) | inner_shadow(0, paint::hair(L, 0.08f), {0, -1})).build();
+        bar.style().id = node_id(id);
+        (void)id_modes; (void)show_modes; (void)ms; (void)editable;
+        return bar;
+    }
     std::vector<Node> row;
     row.push_back(entry(u, id, topic, {.sensitive = true, .input_style = true}));
     if (show_modes) {
@@ -65,7 +77,7 @@ struct InputState {
     // ChatState::tops), so a press can be mapped to a caret position
     mutable std::vector<float> xs{};  ///< the caret's x at each byte, from the text's left edge
     mutable float shift = 0;          ///< how far the text is scrolled left to keep the caret in view
-    static constexpr float text_left = 6;   ///< the entry's border and padding
+    mutable float text_left = 6;      ///< the entry's border and padding (written by input_row: the engine decides)
 
     [[nodiscard]] int caret_at() const noexcept {
         return caret < 0 ? static_cast<int>(text.size()) : std::min(caret, static_cast<int>(text.size()));
@@ -108,8 +120,9 @@ struct InputState {
             s.xs[b] = b == n || (static_cast<unsigned char>(s.text[b]) & 0xC0) != 0x80
                     ? u.advance(std::string_view{s.text}.substr(0, b), fs, false) : s.xs[b - 1];
     }
+    s.text_left = L.modern() ? 11.0f : 6.0f;
     if (width > 0) {
-        const float inner = std::max(width - used - 2 * InputState::text_left, 20.0f);
+        const float inner = std::max(width - used - 2 * s.text_left, 20.0f);
         const float caret_x = s.xs[static_cast<std::size_t>(s.caret_at())], total = s.xs.back();
         float shift = s.shift;
         if (caret_x - shift > inner - 2) shift = caret_x - inner + 2;

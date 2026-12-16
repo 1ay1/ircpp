@@ -105,8 +105,9 @@ struct WindowFocus{ bool focused; };
 // the windows the menus open
 struct OpenTool   { Tool tool; };
 struct CloseTool  { Tool tool; };
-/// A click in a tool window: which control (`part`), which of them (`i`).
-struct ToolHit    { Tool tool; int part; int i; int count; };
+/// A click in a tool window: which control (`part`), which of them (`i`),
+/// and where that control's top-left is in its window (for a dropdown).
+struct ToolHit    { Tool tool; int part; int i; int count; Vec2 at{}; };
 }  // namespace msg
 
 using Msg = std::variant<msg::Net, msg::Second, msg::FocusRow, msg::FoldRow, msg::MenuBar, msg::MenuRow, msg::PopupRow,
@@ -163,6 +164,7 @@ struct Model {
     bool            window_focused = true;
     bool            notifications = true;   ///< desktop notifications for highlights and private messages
     bool            notify_when_focused = false;   ///< ... even while the window has focus
+    bool            cmd_hints = true;       ///< the "/" command list while typing a command
     /// scroll positions of the lists that keep none of their own (views
     /// make them on first use, so the model's copy is mutable)
     mutable ui::Scrolls scrolls;

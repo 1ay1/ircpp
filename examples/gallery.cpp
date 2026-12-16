@@ -56,6 +56,8 @@ struct Gallery {
     static Node view(const Model& m) {
         const Look L = look_of(m);
         Ui u{L, ctx()};
+        static Scrolls scrolls;
+        u.scrolls = &scrolls;
         return scene_view(u, m.s, m.scene);
     }
 
@@ -203,12 +205,12 @@ int main(int argc, char** argv) {
             ok(app.model().s.win.menu_open == 1 && app.model().s.win.menu_hover == 0, "F10 then Right: View, first row");
             app.press_key(Key::down, Mods{});
             ok(app.model().s.win.menu_hover == 1, "Down moves to the next row");
-            for (int i = 0; i < 4; ++i) app.press_key(Key::down, Mods{});
-            ok(app.model().s.win.menu_hover == 6, "Down skips the separator");
+            for (int i = 0; i < 3; ++i) app.press_key(Key::down, Mods{});
+            ok(app.model().s.win.menu_hover == 5, "Down skips the separator");
             app.press_key(Key::right, Mods{});
-            ok(app.model().s.win.sub_open == 6 && app.model().s.win.menu_sub_hover == 0, "Right opens the submenu");
+            ok(app.model().s.win.sub_open == 5 && app.model().s.win.menu_sub_hover == 0, "Right opens the Theme submenu");
             app.press_key(Key::enter, Mods{});
-            ok(app.model().s.win.menu_open < 0 && !app.model().s.win.menu.tree, "Enter picks Tabs and closes the menu");
+            ok(app.model().s.win.menu_open < 0, "Enter picks a theme and closes the menu");
 
             // dragging the left pane divider
             const float before = app.model().s.prefs.pane_left;

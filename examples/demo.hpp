@@ -765,15 +765,17 @@ inline const std::vector<Scene>& scenes() {
         {"controls", {720, 520}, "every control and its states"},
         {"network-list", window_size("network-list"), "Network List"},
         {"network-edit", window_size("network-edit"), "Edit Network"},
-        {"preferences", {760, 600}, "Preferences: Appearance"},
-        {"prefs-input", {760, 640}, "Preferences: Input box"},
-        {"prefs-colors", {760, 600}, "Preferences: Colors"},
-        {"prefs-alerts", {760, 600}, "Preferences: Alerts"},
+        {"preferences", {780, 560}, "Settings: Appearance"},
+        {"prefs-chat", {780, 560}, "Settings: Chat"},
+        {"prefs-alerts", {780, 560}, "Settings: Notifications"},
+        {"prefs-dropdown", {780, 560}, "Settings: the Theme dropdown open"},
         {"channel-list", {640, 480}, "Channel List"},
         {"ban-list", {700, 300}, "Ban List"},
         {"file-transfers", {760, 280}, "Uploads and Downloads"},
         {"ignore-list", {700, 300}, "Ignore list, with its stats"},
-        {"about", {340, 280}, "About ircpp"},
+        {"about", {380, 400}, "About ircpp"},
+        {"about-credits", {380, 400}, "About ircpp: Credits"},
+        {"about-license", {380, 400}, "About ircpp: License"},
         {"message", {420, 160}, "a message dialog"},
         {"confirm", {420, 150}, "a confirm dialog (destructive)"},
         {"main-sidetabs", {960, 600}, "tabs down the left side"},
@@ -814,7 +816,6 @@ inline const std::vector<Scene>& scenes() {
         {"edit-dlgbuttons", {450, 250}, "Dialog buttons"},
         {"edit-usermenu", {450, 250}, "User menu"},
         {"edit-help", {450, 420}, "User Defined Commands, its help tooltip"},
-        {"prefs-sounds", {760, 600}, "Preferences: Sounds"},
         {"bouncer-wizard", {560, 420}, "Stay online: choose"},
         {"bouncer-login", {560, 340}, "Stay online: your bouncer"},
         {"bouncer-networks", {560, 470}, "Stay online: which networks"},
@@ -877,7 +878,7 @@ inline State make_scene(std::string_view name, Vec2 size) {
     MainWindowState& w = st.win;
     if (name == "main-compact") { st.prefs.pane_left = 128; st.prefs.pane_right = 100; }
     if (name == "main-tabs") { w.menu.tree = false; st.prefs.tab_pos = 6; }
-    if (name == "menu") { w.menu_open = 1; w.menu_hover = 6; w.sub_open = 6; }
+    if (name == "menu") { w.menu_open = 1; w.menu_hover = 5; w.sub_open = 5; }
     if (name == "nick-menu") {
         w.popup = nick_menu("alice");
         w.popup_at = Vec2{size.x - 250, 140};
@@ -914,10 +915,15 @@ inline State make_scene(std::string_view name, Vec2 size) {
         w.sess.chat.new_lines = 3;
         w.sess.chat.hover_url_line = 2;
     }
-    if (name == "prefs-input") st.prefs_win.page = "Input box";
-    if (name == "prefs-colors") st.prefs_win.page = "Colors";
-    if (name == "prefs-alerts") st.prefs_win.page = "Alerts";
-    if (name == "prefs-sounds") st.prefs_win.page = "Sounds";
+    if (name == "prefs-chat") st.prefs_win.page = "Chat";
+    if (name == "prefs-alerts") st.prefs_win.page = "Notifications";
+    st.prefs_win.fonts = {"SF Mono", "Menlo", "Monaco", "JetBrains Mono", "Fira Code", "Courier New"};
+    st.prefs_win.live = {{"Font", "SF Mono"}};
+    if (name == "prefs-dropdown") {
+        st.prefs_win.open = 1;
+        st.prefs_win.hover = 3;
+        st.prefs_win.open_at = {196 + 26 + 410, 22 + 34 + 46 + 8};
+    }
     if (name == "main-sidetabs") { w.menu.tree = false; st.prefs.tab_pos = 1; }
     if (name == "main-hosts") { st.prefs.ulist_hosts = true; st.prefs.pane_right = 330; }
     if (name == "input-edit") {
@@ -1009,6 +1015,8 @@ inline Node scene_view(const Ui& u, const State& st, std::string_view name) {
     if (name == "file-transfers") return file_transfers(u, st.transfers, 0);
     if (name == "ignore-list") return ignore_list(u, st.ignores, 0, {12, 4, 1, 3, 0});
     if (name == "about") return about(u);
+    if (name == "about-credits") return about(u, 1);
+    if (name == "about-license") { static ScrollState sc; return about(u, 2, &sc); }
     if (name == "message")
         return message_dialog(u, "msg", "Unknown command. Try /help.", {{"_OK", true}});
     if (name == "confirm")

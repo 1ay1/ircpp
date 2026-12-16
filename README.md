@@ -4,11 +4,12 @@
 
 An IRC client in C++26, drawn on the GPU by [mayag](https://github.com/1ay1/mayag).
 
-It looks and works like the classic GTK clients: a network and channel tree on
-the left, the chat box with a timestamp column and right-aligned nicks, the user
-list with mode icons on the right, a menu bar, a topic bar, an input box with the
-nick button, the Network List on startup. Underneath it is new code, organised in
-layers that only see the layers below them.
+A modern, simple IRC client: your networks and channels in a sidebar with
+unread badges, the chat with a timestamp column and right-aligned nicks, the
+people in the channel on the right, a roomy input box that suggests commands as
+you type `/`. One Settings window with the few things worth changing, 24 themes,
+light and dark. Underneath it is new code, organised in layers that only see the
+layers below them.
 
 ```
 ircpp::irc    the protocol            headers only, no dependencies
@@ -28,7 +29,7 @@ build/ircpp --demo                             # a scripted network; nothing is 
 build/ircpp --probe irc.libera.chat            # connect, register, print the MOTD, quit (no window)
 ```
 
-Settings, networks and edited text event formats are saved in
+Settings and networks are saved in
 `~/.config/ircpp/ircpp.conf` (or `$XDG_CONFIG_HOME/ircpp`), a plain text file.
 
 ### What works
@@ -50,35 +51,40 @@ Settings, networks and edited text event formats are saved in
   commands, word moves and deletes, selection, cut/copy/paste (a multi-line paste
   is sent line by line)
 - right-click menus on nicks, tabs and the chat; the menu bar by mouse or keyboard
-  (F10, arrows, Enter)
+  (F10, arrows, Enter); a menu taller than the window scrolls (arrows, wheel, keys)
 - Ctrl+PgUp/PgDn or Alt+Left/Right switch tabs, Alt+1..9 jumps, Ctrl+W closes,
-  Ctrl+L clears, Ctrl+S opens the Network List, Ctrl+Q quits
+  Ctrl+L clears, Ctrl+S opens Networks, Ctrl+, opens Settings, Ctrl+Q quits
 - the Network List and Edit Network: your nicks, the networks (add, rename,
   remove, sort, favourites, filter), each network's server, TLS, autojoin
   channels with keys, connect commands, identity and password, auto-connect
+- **Settings** (Ctrl+,): three pages of cards (Appearance, Chat, Notifications)
+  with switches, dropdowns and steppers, applied as you change them: the theme
+  and dark mode, the chat font (every installed monospace family) and its size,
+  timestamps, nick colours, the sidebar or tabs, the user list and topic bar,
+  joins/parts and nick changes, the marker line, command suggestions,
+  scrollback, link collecting, desktop notifications, extra highlight words
 - every menu does something. The windows they open are live:
   - **Channel List** (LIST, filtered by name, topic and user count, sortable,
     double-click joins, Save List)
   - **Ban List** (bans, exceptions, invites, quiets; Remove, Crop, Clear and Refresh
     send the MODE lines, batched to the server's MODES)
-  - **Ignore list** and `/ignore` `/unignore` (masks, per kind toggles, counts of
+  - **Ignored Users** and `/ignore` `/unignore` (masks, per kind toggles, counts of
     what was dropped)
   - **Friends List** and `/notify` (MONITOR where the server has it, ISON otherwise)
   - **Mentions**, the **URL Grabber** (double-click opens, Copy, Save As), the
     **Raw Log** (every line in and out, per network, Save As)
-  - **Jump To** (Ctrl+J, fuzzy), **Search Text** (Ctrl+F, Ctrl+G / Ctrl+Shift+G),
-    the **Character Chart** (a click types it), Reset/Move to Marker Line, Save Text
-  - **Preferences**: toggles, choices, numbers and text, applied as you change
-    them and saved. Colours, timestamps, the user list, the tree, hiding joins
-    and parts, extra highlight words, scrollback, the URL grabber, notifications
-  - **Text Events** (double-click a format to edit it, Test All previews every one)
-  - the Settings lists: **User Commands** (`/j #chan`, with `%2`, `&2`, `%c`, `%n` ...),
-    **Auto Replace**, **User List Buttons**, the **Usermenu**, CTCP replies, URL
-    handlers, dialog buttons; Add, Delete, edit in place, Save
-  - Fullscreen (F11), About
+  - **Jump To** (Ctrl+J, fuzzy), **Find** (Ctrl+F, Ctrl+G / Ctrl+Shift+G),
+    Reset/Move to Marker Line, Save Text
+  - **Keyboard Shortcuts**, Fullscreen (F11), **About** (the logo, the link,
+    Credits and the License)
 
-Not done yet: DCC (the file transfer and direct chat windows open empty),
-plugins, sounds, more than one server per network, logging to disk.
+The menus keep to what most people use. The older power-user windows (text
+event formats, user commands, auto replace, CTCP replies, the character chart,
+the bouncer wizard) are still in the code and the gallery, but no longer in the
+menus.
+
+Not done yet: DCC, plugins, sounds, more than one server per network, logging
+to disk.
 
 The gallery (`build/ircpp-gallery`) draws every window the kit has with sample
 data, including the bouncer wizard.
@@ -118,19 +124,22 @@ c.input(c.focused(), "/me waves", now);          // -> Send{"PRIVMSG #ircpp :\x0
 
 ## Themes
 
-The default look is GTK2's Clearlooks: bevelled buttons, white check boxes with a
-dark tick, boxed notebook tabs, the tinted scrollbar with stepper arrows, etched
-separators, yellow tooltips. View → Theme switches it (and its dark scheme) at
-run time; `--theme ID` picks one from the command line (`--themes` lists the
-IDs); it's saved with the other settings.
+The default look is ircpp's own, on the *modern* engine: rounded raised
+buttons, accent switches and check boxes, segmented tabs, floating menus with
+soft shadows, thin scrollbars, a tinted sidebar, the logo's indigo as the
+accent. Settings → Theme (or View → Theme) switches it at run time; `--theme ID`
+picks one from the command line (`--themes` lists the IDs); it's saved with the
+other settings.
 
-There are 23 of them, all with a light and a dark mode except the two that
+There are 24 of them, all with a light and a dark mode except the two that
 are dark by nature (Synthwave '84, Phosphor):
 
+- ircpp (the default).
 - GTK2 colour schemes on the Clearlooks engine: Clearlooks, Clearlooks Olive,
   Human, Ambiance, Bluecurve, Raleigh.
 - Adwaita, the flatter GTK3 look.
-- Editor colour schemes, which also bring their own chat colours: Solarized,
+- Editor colour schemes, which also bring their own chat colours (Tomorrow and
+  Phosphor drawn by the Clearlooks engine, the rest by the modern one): Solarized,
   Gruvbox, Catppuccin, Tokyo Night, Nord, Dracula, One, Rosé Pine, Everforest,
   Kanagawa, GitHub, Ayu, Tomorrow, Monokai, Synthwave '84, Phosphor (green
   screen).

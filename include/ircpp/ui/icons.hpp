@@ -106,10 +106,33 @@ enum class TreeIcon { server, channel, dialog, util };
     return (h(text_owned(std::string{g}) | glyph_size(glyph) | fg(c)) | center | size(box_px, box_px)).build();
 }
 [[nodiscard]] inline Node close_icon(Rgb c, float px = 16.0f) { return glyph_icon("\u2715", c, px, px * 0.62f); }
-[[nodiscard]] inline Node arrow_icon(char dir, Rgb c, float px = 16.0f) {
-    const char* g = dir == 'l' ? "\u25C2" : dir == 'r' ? "\u25B8" : dir == 'u' ? "\u25B4" : "\u25BE";
-    return glyph_icon(g, c, px, px * 0.75f);
+/// A chevron (⌄ ⌃ ‹ ›): two capsule strokes meeting at the tip, crisp
+/// at any size and in any font.
+[[nodiscard]] inline Node chevron(char dir, Rgb c, float box_px = 14, float stroke = 1.6f) {
+    struct Data { char dir; Rgb c; float stroke; float box; };
+    const auto draw = [](DrawList& dl, const Rect& r, const void* p) {
+        const Data& d = *static_cast<const Data*>(p);
+        const float k = r.width() / d.box;            // logical -> painted pixels
+        const Vec2 m = r.center();
+        const float a = d.box * 0.2f * k, b = d.box * 0.11f * k;   // half the span, the depth
+        Vec2 p0, tip, p1;
+        switch (d.dir) {
+            case 'u': p0 = {m.x - a, m.y + b}; tip = {m.x, m.y - b}; p1 = {m.x + a, m.y + b}; break;
+            case 'l': p0 = {m.x + b, m.y - a}; tip = {m.x - b, m.y}; p1 = {m.x + b, m.y + a}; break;
+            case 'r': p0 = {m.x - b, m.y - a}; tip = {m.x + b, m.y}; p1 = {m.x - b, m.y + a}; break;
+            default:  p0 = {m.x - a, m.y - b}; tip = {m.x, m.y + b}; p1 = {m.x + a, m.y - b}; break;
+        }
+        dl.line(p0, tip, d.stroke * k, d.c);
+        dl.line(tip, p1, d.stroke * k, d.c);
+    };
+    Style s;
+    s.layout.width = px(box_px);
+    s.layout.height = px(box_px);
+    s.layout.min_width = px(box_px);
+    s.layout.min_height = px(box_px);
+    return Node::make_canvas(draw, std::make_shared<const Data>(Data{dir, c, stroke, box_px}), std::move(s));
 }
+[[nodiscard]] inline Node arrow_icon(char dir, Rgb c, float px = 16.0f) { return chevron(dir, c, px); }
 /// dialog-error: the red disc with "!" an entry shows when it's wrong
 [[nodiscard]] inline Node error_icon(float px = 16.0f) {
     return (h(text<"!"> | glyph_size(px * 0.7f) | bold | fg(colors::white))

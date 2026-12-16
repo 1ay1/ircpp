@@ -60,7 +60,10 @@ struct User {
         std::vector<Node> cells;
         std::string nick = usr.nick;
         // the icon column, then the nick column (each cell padded 4px a side)
-        if (L.prefs.ulist_icons) cells.push_back((node(ulist_icon(usr.prefix)) | margin(0, 12, 0, 2)).build());
+        if (L.prefs.ulist_icons && L.modern())
+            cells.push_back((h(usr.prefix == Prefix::none ? Node(gap_box(7, 7)) : Node(box() | size(7, 7) | pill | bg(prefix_color(usr.prefix))))
+                             | center | size(14, 14) | margin(0, 6, 0, 6)).build());
+        else if (L.prefs.ulist_icons) cells.push_back((node(ulist_icon(usr.prefix)) | margin(0, 12, 0, 2)).build());
         else if (usr.prefix != Prefix::none) nick = std::string(1, prefix_char(usr.prefix)) + nick;
         const bool hosts = L.prefs.ulist_hosts && !usr.host.empty();
         Node nk = (text_owned(nick) | font(L.list_font()) | monospace | fg(ink) | clip_text).build();

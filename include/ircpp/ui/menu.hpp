@@ -99,37 +99,27 @@ inline std::string acc(const MenuState& s, std::string_view k) {
     const auto it = [](std::string l, std::string k = {}, bool sens = true) { return E{E::item, std::move(l), std::move(k), false, sens}; };
     std::vector<Menu> menus{
         {"_ircpp", {
-            it("Network Li_st", a("Ctrl+S")),
+            it("_Networks\u2026", a("Ctrl+S")),
+            it("_Preferences\u2026", a("Ctrl+,")),
             E::sep(),
-            E{E::submenu, "_New", {}, false, true, {
-                it("Server Tab", a("Ctrl+T")), it("Channel Tab"),
-                it("Server Window", a("Ctrl+N")), it("Channel Window")}},
-            E::sep(),
-            it("_Load Plugin or Script\u2026"),
-            E::sep(),
-            it(s.detached ? "_Attach" : "_Detach"),
-            it("_Close"),
-            E::sep(),
+            it("_Close Tab"),
             it("_Quit", a("Ctrl+Q")),
         }},
         {"_View", {
             chk("_Menu Bar", s.menubar, "F9"),
             chk("_Topic Bar", s.topicbar),
             chk("_User List", s.userlist, "F7"),
-            chk("U_ser List Buttons", s.ulist_buttons),
-            chk("M_ode Buttons", s.mode_buttons),
+            chk("Channel _Tabs", !s.tree),
             E::sep(),
-            E{E::submenu, "_Channel Switcher", {}, false, true, {rad("_Tabs", !s.tree), rad("T_ree", s.tree)}},
-            E{E::submenu, "_Network Meters", {}, false, true, {
-                rad("Off", s.meters == 0), rad("Graph", s.meters == 1), rad("Text", s.meters == 2), rad("Both", s.meters == 3)}},
             [&] {
                 // one radio per skin: menu_action finds the skin by its name
                 E t{E::submenu, "T_heme", {}, false, true, {}};
                 const Skin& cur = find_skin(s.theme);
-                bool schemes = false;
+                const Skin* prev = nullptr;
                 for (const Skin& k : skins()) {
-                    if (k.from_scheme && !schemes) { t.sub.push_back(E::sep()); schemes = true; }
+                    if (prev != nullptr && k.from_scheme != prev->from_scheme) t.sub.push_back(E::sep());
                     t.sub.push_back(rad(std::string{k.name}, &k == &cur));
+                    prev = &k;
                 }
                 t.sub.push_back(E::sep());
                 t.sub.push_back(chk("_Dark", s.dark));
@@ -143,34 +133,24 @@ inline std::string acc(const MenuState& s, std::string_view k) {
             it("_Reconnect"),
             it("_Join a Channel\u2026", {}, s.connected),
             it("Channel _List"),
-            it("_Bouncer\u2026"),
             E::sep(),
             chk("Marked _Away", s.away, a("Alt+A")),
         }},
         {"_Usermenu", user_menu(s.hide_version, s.user_items)},
-        {"S_ettings", {
-            it("_Preferences"),
-            E::sep(),
-            it("Auto Replace"), it("CTCP Replies"), it("Dialog Buttons"), it("Keyboard Shortcuts"),
-            it("Text Events"), it("URL Handlers"), it("User Commands"), it("User List Buttons"),
-            it("User List Popup"),
-        }},
         {"_Window", {
-            it("_Ban List"), it("Character Chart"), it("Direct Chat"), it("File _Transfers"),
-            it("Friends List"), it("Ignore List"), it("_Mentions", a("Ctrl+Shift+I")),
-            it("_Plugins and Scripts"), it("_Raw Log"), it("_URL Grabber"),
+            it("_Mentions", a("Ctrl+Shift+I")), it("_Friends List"), it("_Ignored Users"), it("_URL Grabber"),
+            it("_Ban List"), it("_Raw Log"),
+            E::sep(),
+            it("_Find\u2026", a("Ctrl+F")),
+            it("_Jump To\u2026", a("Ctrl+J")),
             E::sep(),
             it("Reset Marker Line", a("Ctrl+M")),
             it("Move to Marker Line", a("Ctrl+Shift+M")),
             it("_Copy Selection", a("Ctrl+Shift+C")),
             it("C_lear Text"),
             it("Save Text\u2026"),
-            E{E::submenu, "Search", {}, false, true, {
-                it("Search Text\u2026", a("Ctrl+F")), it("Search Next", a("Ctrl+G")),
-                it("Search Previous", a("Ctrl+Shift+G"))}},
-            it("_Jump To\u2026", a("Ctrl+J")),
         }},
-        {"_Help", {it("_Contents", "F1"), it("_About")}},
+        {"_Help", {it("_Keyboard Shortcuts"), it("_Contents", "F1"), E::sep(), it("_About ircpp")}},
     };
     if (!s.usermenu) menus.erase(menus.begin() + 3);
     return menus;
@@ -213,9 +193,9 @@ struct NickInfo {
 
 /// Width of a menu bar title in the bar (4px 7px padding).
 [[nodiscard]] inline float menubar_item_width(const Ui& u, std::string_view title) {
-    return std::round(u.advance(mnemonic_strip(title), u.L.ui_size, false)) + 14.0f;
+    return std::round(u.advance(mnemonic_strip(title), u.L.ui_size, false)) + (u.L.modern() ? 18.0f : 14.0f);
 }
-[[nodiscard]] inline float menubar_height(const Ui& u) { return std::round(u.L.ui_size * 1.25f) + 8.0f; }
+[[nodiscard]] inline float menubar_height(const Ui& u) { return std::round(u.L.ui_size * 1.25f) + (u.L.modern() ? 12.0f : 8.0f); }
 
 /// The menu bar. `open`: which menu is showing (-1 none). Parts: id_of(id, i).
 [[nodiscard]] inline Node menubar(const Ui& u, std::string_view id, const std::vector<Menu>& menus, int open) {
@@ -225,7 +205,11 @@ struct NickInfo {
         const bool is_open = static_cast<int>(i) == open;
         const bool hov = u.hov(id, i);
         const float w = menubar_item_width(u, menus[i].title), hh = menubar_height(u);
-        Node t = u.L.gtk2()
+        Node t = u.L.modern()
+            // modern: the open title sits in a soft pill
+            ? (h(h(label_c(u, menus[i].title, k.fg)) | center | pad(0, 7) | height(hh - 6) | radius(5)
+                 | bg(is_open ? k.fg.fade(0.1f) : hov ? k.fg.fade(0.05f) : k.bg.fade(0.0f))) | center | size(w, hh)).build()
+            : u.L.gtk2()
             // GTK2: the open title is lit like a menu item
             ? paint::menu_item(u.L, (h(label_c(u, menus[i].title, is_open ? k.selected_fg : k.fg)) | center | size(w, hh)).build(),
                                is_open)
@@ -245,24 +229,35 @@ struct MenuPaint {
     int open_sub = -1;       ///< which submenu is showing
 };
 
-[[nodiscard]] inline float menu_row_height(const Ui& u) { return std::max(17.0f, std::round(u.L.ui_size * 1.25f)) + 8.0f; }
+[[nodiscard]] inline float menu_row_height(const Ui& u) {
+    return std::max(17.0f, std::round(u.L.ui_size * 1.25f)) + (u.L.modern() ? 10.0f : 8.0f);
+}
 /// A separator row: GTK2's etched pair with 3px around it, else a hairline.
-[[nodiscard]] inline float menu_separator_height(const Ui& u) { return u.L.gtk2() ? 8.0f : 1.0f; }
+[[nodiscard]] inline float menu_separator_height(const Ui& u) { return u.L.gtk2() ? 8.0f : u.L.modern() ? 9.0f : 1.0f; }
 /// The space between a menu's edge and its rows (the border included).
-[[nodiscard]] inline float menu_inset(const Ui& u) { return u.L.gtk2() ? 3.0f : 1.0f; }
+[[nodiscard]] inline float menu_inset(const Ui& u) { return u.L.gtk2() ? 3.0f : u.L.modern() ? 5.0f : 1.0f; }
+/// The scroll arrows of a menu taller than the window.
+[[nodiscard]] inline float menu_scroller_height() { return 18.0f; }
 
 /// One popover menu. Rows: id_of(id, i). Separators take no id.
+/// `max_h` > 0 and the rows taller than that: they scroll (u.scroll_for(id),
+/// the wheel over id + "-area"), between arrows id + "-up" / id + "-down".
 [[nodiscard]] inline Node menu_popup(const Ui& u, std::string_view id, const std::vector<MenuEntry>& items,
-                                     MenuPaint p = {}) {
+                                     MenuPaint p = {}, float max_h = 0) {
     const Chrome& k = u.L.ui;
     const float row_h = menu_row_height(u);
     std::vector<Node> rows;
+    float full = 0;
     for (std::size_t i = 0; i < items.size(); ++i) {
         const MenuEntry& e = items[i];
         if (e.kind == MenuEntry::separator) {
-            rows.push_back(u.L.gtk2() ? (v(node(paint::separator(u.L))) | pad(3, 0)).build() : hline(k.borders));
+            rows.push_back(u.L.gtk2() ? (v(node(paint::separator(u.L))) | pad(3, 0)).build()
+                           : u.L.modern() ? (v(node(paint::separator(u.L))) | pad(4, 6) | fill_width()).build()
+                                          : hline(k.borders));
+            full += menu_separator_height(u);
             continue;
         }
+        full += row_h;
         const bool hot = e.sensitive && (static_cast<int>(i) == p.hovered || u.hov(id, i) || static_cast<int>(i) == p.open_sub);
         const Rgb ink = !e.sensitive ? k.dim : hot ? k.selected_fg : k.fg;
         // the 30px gutter: check or radio at x = 8
@@ -296,7 +291,36 @@ struct MenuPaint {
         if (e.sensitive) row.style().id = node_id(id, i);
         rows.push_back(std::move(row));
     }
-    return paint::menu_box(u.L, (v_list(std::move(rows)) | min_size(160, 0) | pad(menu_inset(u) - 1)).build());
+    const float inset = menu_inset(u);
+    ScrollState* sc = u.scroll_mut(id);
+    if (max_h <= 0 || full + 2 * inset <= max_h || sc == nullptr)
+        return paint::menu_box(u.L, (v_list(std::move(rows)) | min_size(160, 0) | pad(inset - 1)).build());
+    // taller than the window: the rows scroll between two arrows
+    const float view_h = std::max(max_h - 2 * inset - 2 * menu_scroller_height(), row_h);
+    if (p.hovered >= 0) {   // the keys moved onto a row out of sight: bring it in (the pointer can't hover one)
+        float y = 0;
+        for (int i = 0; i < p.hovered && i < static_cast<int>(items.size()); ++i)
+            y += items[static_cast<std::size_t>(i)].kind == MenuEntry::separator ? menu_separator_height(u) : row_h;
+        sc->offset.y = std::clamp(sc->offset.y, 0.0f, std::max(full - view_h, 0.0f));
+        const float mid = y + row_h / 2;
+        if (mid < sc->offset.y) sc->offset.y = y;
+        else if (mid > sc->offset.y + view_h) sc->offset.y = y + row_h - view_h;
+    }
+    const auto arrow = [&](bool up) {
+        const std::string aid = std::string{id} + (up ? "-up" : "-down");
+        const bool live = up ? sc->offset.y > 0.5f : sc->offset.y < full - view_h - 0.5f;
+        const bool hot = live && u.hov(aid);
+        Node a = (h(node(paint::arrow(u.L, up ? 'u' : 'd', live ? k.fg.fade(hot ? 1.0f : 0.7f) : k.fg.fade(0.25f), 12)))
+                  | center | height(menu_scroller_height()) | fill_width()
+                  | bg(hot ? k.fg.fade(0.06f) : k.bg.fade(0.0f)) | radius(4)).build();
+        a.style().id = node_id(aid);
+        a.style().cursor = CursorShape::arrow;
+        return a;
+    };
+    Node area = (v_list(std::move(rows)) | scroll(*sc) | height(view_h) | fill_width() | clip).build();
+    area.style().id = node_id(std::string{id} + "-area");
+    return paint::menu_box(u.L, (v(node(arrow(true)), node(std::move(area)), node(arrow(false)))
+                                 | min_size(160, 0) | pad(inset - 1)).build());
 }
 
 }  // namespace ircpp::ui

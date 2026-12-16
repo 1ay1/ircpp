@@ -13,6 +13,7 @@
 // the program carries out.
 
 #include "model.hpp"
+#include "fonts.hpp"
 #include "network_windows.hpp"
 
 #include <ircpp/irc/format.hpp>
@@ -44,7 +45,7 @@ struct Out {
 
 /// The controls a tool window's clicks land on.
 enum Part : int { on_row, on_button, on_check, on_spin_up, on_spin_down, on_head, on_chart, on_cat, on_pref, on_alert,
-                  on_browse, on_close, on_toggle, on_radio };
+                  on_browse, on_close, on_toggle, on_radio, on_pick, on_dismiss };
 
 // ── small helpers ───────────────────────────────────────────────────────
 
@@ -276,72 +277,58 @@ struct Codes {
     if (v) std::from_chars(v->data(), v->data() + v->size(), n);
     return n;
 }
-[[nodiscard]] inline int pref_choice(const Model& m, std::string_view page, std::string_view label, int dflt) {
-    const auto v = pref(m, page, label);
-    if (!v) return dflt;
-    const auto c = pref_choices(label);
-    const auto it = std::ranges::find(c, *v);
-    return it == c.end() ? dflt : static_cast<int>(it - c.begin());
-}
+
 
 /// Lay the saved preferences over the model: the look, the client, the menus.
 inline void apply_prefs(Model& m) {
     Prefs& p = m.prefs;
-    p.color_nicks = pref_on(m, "Appearance", "Colored nick names", true);
+    // Appearance (the theme, dark mode and layout live in the model itself: live_prefs)
+    p.color_nicks = pref_on(m, "Appearance", "Colored nicknames", true);
     m.client.color_nicks = p.color_nicks;
-    p.indent = pref_on(m, "Appearance", "Indent nick names", true);
-    p.show_marker = pref_on(m, "Appearance", "Show marker line", true);
-    p.jump_button = pref_on(m, "Appearance", "Jump to latest button", true);
-    p.stamp = pref_on(m, "Appearance", "Enable timestamps", true);
-    if (const auto f = pref(m, "Appearance", "Timestamp format:")) p.stamp_format = *f;
-    p.input_style = pref_on(m, "Input box", "Use the text box font and colors", true);
-    p.input_nick = pref_on(m, "Input box", "Show nick box", true);
-    p.input_icon = pref_on(m, "Input box", "Show user mode icon in nick box", true);
-    p.ulist_hosts = pref_on(m, "User list", "Show hostnames in user list", false);
-    p.ulist_style = pref_on(m, "User list", "Use the Text box font and colors", true);
-    p.ulist_icons = pref_on(m, "User list", "Show icons for user modes", true);
-    p.ulist_color = pref_on(m, "User list", "Color nicknames in userlist", true);
-    p.ulist_count = pref_on(m, "User list", "Show user count in channels", true);
-    constexpr int ulist_pos[] = {3, 4, 1, 2};
-    p.ulist_pos = ulist_pos[std::clamp(pref_choice(m, "User list", "Show user list at:", 0), 0, 3)];
-    constexpr int meter[] = {1, 0, 2, 3};
-    if (pref(m, "User list", "Lag meter:")) m.win.menu.meters = meter[std::clamp(pref_choice(m, "User list", "Lag meter:", 0), 0, 3)];
-    p.lagometer = m.win.menu.meters;
-    p.throttlemeter = meter[std::clamp(pref_choice(m, "User list", "Throttle meter:", 0), 0, 3)];
-    if (pref(m, "Channel switcher", "Switcher type:")) m.win.menu.tree = pref_choice(m, "Channel switcher", "Switcher type:", 0) == 0;
-    p.tab_icons = pref_on(m, "Channel switcher", "Show icons in the channel tree", true);
-    p.tab_dots = pref_on(m, "Channel switcher", "Show dotted lines in the channel tree", false);
-    p.tab_small = pref_on(m, "Channel switcher", "Smaller text", false) ? 1 : 0;
-    p.tab_trunc = std::clamp(pref_int(m, "Channel switcher", "Shorten tab labels to:", 20), 4, 200);
-    p.tab_unread = pref_on(m, "Channel switcher", "Show the number of unread messages on tabs", true);
-    p.tab_pos = pref_choice(m, "Channel switcher", "Show channel switcher at:", 0) + 1;
-    p.compact = pref_on(m, "Advanced", "Display lists in compact mode", false);
-    // the client
+    p.stamp = pref_on(m, "Appearance", "Show timestamps", true);
+    p.compact = pref_on(m, "Appearance", "Compact lists", false);
+    p.text_size = static_cast<float>(std::clamp(pref_int(m, "Appearance", "Text size", 13), 8, 32));
+    p.chat_font = pref(m, "Appearance", "Font").value_or("");
+    (void)use_chat_font(p.chat_font);
+    // Chat
+    p.show_marker = pref_on(m, "Chat", "Mark where I stopped reading", true);
+    m.cmd_hints = pref_on(m, "Chat", "Suggest commands as I type /", true);
     m.client.muted.clear();
-    if (pref_on(m, "General", "Hide join and part messages", false))
+    if (!pref_on(m, "Chat", "Show joins and parts", true))
         m.client.muted.insert(m.client.muted.end(), {core::Ev::join, core::Ev::part, core::Ev::part_reason, core::Ev::quit});
-    if (pref_on(m, "General", "Hide nick change messages", false)) m.client.muted.push_back(core::Ev::change_nick);
+    if (!pref_on(m, "Chat", "Show nick changes", true)) m.client.muted.push_back(core::Ev::change_nick);
+    m.client.scrollback = static_cast<std::size_t>(std::clamp(pref_int(m, "Chat", "Scrollback", 2000), 100, 100000));
+    m.client.grab_urls = pref_on(m, "Chat", "Collect links", true);
+    // Notifications
+    m.notifications = pref_on(m, "Notifications", "Notify me", true);
+    m.notify_when_focused = pref_on(m, "Notifications", "Even when ircpp is in front", false);
     m.client.highlight_words.clear();
-    if (const auto w = pref(m, "Alerts", "Extra words to highlight:"))
+    if (const auto w = pref(m, "Notifications", "Also highlight"))
         for (auto part : std::views::split(*w, ',')) {
             std::string s{part.begin(), part.end()};
             std::erase(s, ' ');
             if (!s.empty()) m.client.highlight_words.push_back(std::move(s));
         }
-    m.client.scrollback = static_cast<std::size_t>(std::clamp(pref_int(m, "Logging", "Scrollback lines:", 2000), 100, 100000));
-    m.client.grab_urls = pref_on(m, "Logging", "Enable URL grabber", true);
-    m.client.max_urls = static_cast<std::size_t>(std::clamp(pref_int(m, "Logging", "Maximum number of URLs to grab:", 500), 1, 100000));
-    {
-        const auto v = pref(m, "Alerts", "Show notifications on:");
-        m.notifications = !v || v->find('1') != std::string::npos;
-    }
-    m.notify_when_focused = !pref_on(m, "Alerts", "Omit alerts while the window is focused", true);
     // the Settings lists that change things
     const auto buttons = list_rows(m, "buttons");
     m.win.ulist_buttons.clear();
     for (const auto& r : buttons) if (!r.empty() && !r[0].empty()) m.win.ulist_buttons.push_back(r[0]);
     m.win.menu.user_items.clear();
     for (const auto& r : list_rows(m, "usermenu")) if (!r.empty() && !r[0].empty()) m.win.menu.user_items.push_back(r[0]);
+}
+
+/// The settings shown in Settings that live in the model (and the font's
+/// default name): label = value.
+[[nodiscard]] inline std::vector<std::pair<std::string, std::string>> live_prefs(const Model& m) {
+    std::vector<std::pair<std::string, std::string>> v{
+        {"Theme", std::string{find_skin(m.theme).name}},
+        {"Dark mode", m.dark ? "1" : "0"},
+        {"Channels", m.win.menu.tree ? "Sidebar" : "Tabs"},
+        {"Show user list", m.win.menu.userlist ? "1" : "0"},
+        {"Show topic bar", m.win.menu.topicbar ? "1" : "0"},
+    };
+    if (m.prefs.chat_font.empty()) v.emplace_back("Font", default_chat_font());
+    return v;
 }
 
 // ── opening and closing ─────────────────────────────────────────────────
@@ -389,7 +376,8 @@ inline void open(Model& m, Tool t, Out& o) {
             ts.te.edit = -1;
             break;
         case Tool::edit_list: start_list(m); break;
-        case Tool::preferences: ts.prefs.edit.row = -1; break;
+        case Tool::preferences: ts.prefs.edit.row = -1; ts.prefs.open = -1; break;
+        case Tool::about: ts.about_page = 0; break;
         default: break;
     }
     if (!is_open(m, t)) ts.open.push_back(t);
@@ -452,7 +440,7 @@ inline void ask(Model& m, Ask a, std::string title, std::string label, std::stri
             case Tool::jump_to: spec(t, "Jump To - ircpp", "jump-to"); break;
             case Tool::char_chart: spec(t, "Character Chart - ircpp", "", {520, 390}, {520, 390}); break;
             case Tool::prompt: spec(t, m.tools.prompt.title, "", {380, 104}, {300, 104}); break;
-            case Tool::preferences: spec(t, "Preferences - ircpp", "preferences", {}, {600, 420}); break;
+            case Tool::preferences: spec(t, "Settings - ircpp", "preferences", {}, {620, 420}); break;
             case Tool::text_events: spec(t, "Text Events - ircpp", "text-events", {}, {480, 440}); break;
             case Tool::keys: spec(t, "Keyboard Shortcuts - ircpp", "keys", {}, {480, 300}); break;
             case Tool::edit_list: spec(t, editlist_preset(m.tools.el_which).title, "edit-list", {}, {360, 200}); break;
@@ -469,7 +457,7 @@ inline void ask(Model& m, Ask a, std::string title, std::string label, std::stri
 [[nodiscard]] inline Node view(const Ui& u, const Model& m, Tool t) {
     const ToolsState& ts = m.tools;
     switch (t) {
-        case Tool::about: return about(u);
+        case Tool::about: return about(u, m.tools.about_page, &m.tools.about_scroll);
         case Tool::raw_log: {
             std::vector<RawLine> lines;
             std::size_t n = 0;
@@ -575,6 +563,7 @@ inline void ask(Model& m, Ask a, std::string title, std::string label, std::stri
         switch (t) {
             case Tool::about:
                 if ((i = btn("about-btn", 3)) >= 0) return h(t, on_button, i);
+                if ((i = btn("about-tab", 3)) >= 0) return h(t, on_cat, i);
                 if (node == node_id("about-link")) return h(t, on_button, 3);
                 break;
             case Tool::raw_log: if ((i = btn("raw-btn", 2)) >= 0) return h(t, on_button, i); break;
@@ -614,10 +603,15 @@ inline void ask(Model& m, Ask a, std::string title, std::string label, std::stri
             case Tool::char_chart: if ((i = btn("chart", 14 * 32)) >= 0) return h(t, on_chart, i); break;
             case Tool::prompt: if ((i = btn("gs", 2)) >= 0) return h(t, on_button, i); break;
             case Tool::preferences: {
-                const int rows = static_cast<int>(pref_rows(ts.prefs.page, ts.prefs.values).size());
+                const auto prow = pref_rows(ts.prefs);
+                const int rows = static_cast<int>(prow.size());
+                if (ts.prefs.open >= 0 && ts.prefs.open < rows) {
+                    const int n = static_cast<int>(pref_choices(prow[static_cast<std::size_t>(ts.prefs.open)].label, ts.prefs.fonts).size());
+                    if ((i = btn("pref-dd", n)) >= 0) return h(t, on_pick, i);
+                    if (node != node_id("pref-dd-area")) return h(t, on_dismiss, 0);   // anywhere else closes it
+                    break;
+                }
                 if ((i = btn("pref-cat", 13)) >= 0) return h(t, on_cat, i);
-                if ((i = btn("pref-alert", rows * 3)) >= 0) return h(t, on_alert, i);
-                if ((i = btn("pref-browse", rows)) >= 0) return h(t, on_browse, i);
                 if (node == node_id("pref-close")) return h(t, on_close, 0);
                 for (int r = 0; r < rows; ++r) {
                     if (node == spin_arrow("pref", true, static_cast<std::size_t>(r))) return h(t, on_spin_up, r);
@@ -661,7 +655,7 @@ inline void ask(Model& m, Ask a, std::string title, std::string label, std::stri
             case Tool::text_events: if (node == node_id("te-list-edit")) return std::pair{Field::te_cell, -1}; break;
             case Tool::edit_list: if (node == node_id("el-list-edit")) return std::pair{Field::el_cell, -1}; break;
             case Tool::preferences: {
-                const auto rows = pref_rows(m.tools.prefs.page, m.tools.prefs.values);
+                const auto rows = pref_rows(m.tools.prefs);
                 for (std::size_t r = 0; r < rows.size(); ++r)
                     if ((rows[r].kind == Setting::entry_ || rows[r].kind == Setting::file) && rows[r].sensitive && node == node_id("pref", r))
                         return std::pair{Field::pref, static_cast<int>(r)};
@@ -713,6 +707,7 @@ inline constexpr ScrolledList scrolled_lists[] = {
     {"snd-list-sb", "snd-list-area", [](Model& m) { return &m.tools.prefs.sounds.scroll; }},
     {"nl-net-sb", "nl-net-area", [](Model& m) { return &m.netlist.scroll; }},
     {"cmd-sb", "cmd-area", [](Model& m) { return &m.win.sess.cmd.scroll; }},
+    {"about-sb", "about-area", [](Model& m) { return &m.tools.about_scroll; }},
 };
 
 /// The scrolled lists' scrollbars: which list a node is a part of.
@@ -812,6 +807,10 @@ inline void refresh(Model& m) {
     if (ts.open.empty()) return;
     if (is_open(m, Tool::channel_list)) refresh_channel_list(m);
     if (is_open(m, Tool::jump_to)) ts.jump.rows = jump_rows(m);
+    if (is_open(m, Tool::preferences)) {
+        ts.prefs.live = live_prefs(m);
+        if (ts.prefs.fonts.empty()) ts.prefs.fonts = chat_font_families();
+    }
     // the in-place entries' carets
     ts.prefs.edit.caret = m.field == Field::pref ? m.field_caret : -1;
     ts.prefs.edit.anchor = m.field == Field::pref ? m.field_anchor : -1;
@@ -879,14 +878,22 @@ inline void edit_cell(Model& m, int col) {
 
 /// A Preferences value changed: save it, apply it.
 inline void set_pref(Model& m, const Setting& r, std::string v, Out& o) {
+    o.save = true;
+    // the ones that live in the model
+    if (r.label == "Theme") {
+        for (const Skin& s : skins()) if (s.name == v) m.theme = std::string{s.id};
+        return;
+    }
+    if (r.label == "Dark mode") { m.dark = v == "1"; return; }
+    if (r.label == "Channels") { m.win.menu.tree = v == "Sidebar"; return; }
+    if (r.label == "Show user list") { m.win.menu.userlist = v == "1"; return; }
+    if (r.label == "Show topic bar") { m.win.menu.topicbar = v == "1"; return; }
     const std::string key = pref_key(m.tools.prefs.page, r.label);
     auto& vals = m.tools.prefs.values;
     const auto it = std::ranges::find(vals, key, &std::pair<std::string, std::string>::first);
     if (it != vals.end()) it->second = std::move(v);
     else vals.emplace_back(key, std::move(v));
-    if (key == "Advanced/Real name:") m.user.realname = vals[static_cast<std::size_t>(it != vals.end() ? it - vals.begin() : static_cast<std::ptrdiff_t>(vals.size()) - 1)].second;
     apply_prefs(m);
-    o.save = true;
 }
 
 inline void step_spin(std::string& value, int dir, int lo = 0, int hi = 1 << 30) {
@@ -973,8 +980,7 @@ inline void handle(Model& m, const msg::ToolHit& x, Out& o) {
     const auto pick = [&](int& sel, int i) { sel = i; };
     switch (x.tool) {
         case Tool::about:
-            if (x.i == 0) message(m, "Credits - ircpp", "ircpp by Ayush Bhat.\nDrawn with mayag. TLS by OpenSSL.");
-            else if (x.i == 1) message(m, "License - ircpp", "ircpp is free software under the MIT License: use, copy, change and share it, keeping the copyright notice.");
+            if (x.part == on_cat) { ts.about_page = std::clamp(x.i, 0, 2); ts.about_scroll.offset = {}; }
             else if (x.i == 3) o.open_urls.emplace_back(ui::website);
             else close(m, x.tool);
             break;
@@ -1107,6 +1113,19 @@ inline void handle(Model& m, const msg::ToolHit& x, Out& o) {
             break;
         case Tool::preferences: {
             PrefsState& p = ts.prefs;
+            p.live = live_prefs(m);
+            const auto rows = pref_rows(p, m.win.menu.mac);
+            if (x.part == on_dismiss) { p.open = -1; break; }
+            if (x.part == on_pick) {
+                if (p.open >= 0 && p.open < static_cast<int>(rows.size())) {
+                    const Setting& r = rows[static_cast<std::size_t>(p.open)];
+                    const auto c = pref_choices(r.label, p.fonts);
+                    if (x.i >= 0 && x.i < static_cast<int>(c.size())) set_pref(m, r, c[static_cast<std::size_t>(x.i)], o);
+                }
+                p.open = -1;
+                break;
+            }
+            p.open = -1;
             if (x.part == on_close) { close(m, x.tool); o.save = true; break; }
             if (x.part == on_cat) {
                 int k = 0;
@@ -1117,39 +1136,29 @@ inline void handle(Model& m, const msg::ToolHit& x, Out& o) {
                 p.edit.row = -1;
                 break;
             }
-            const auto rows = pref_rows(p.page, p.values, m.win.menu.mac);
-            if (x.i < 0 || x.i >= static_cast<int>(rows.size()) * (x.part == on_alert ? 3 : 1)) break;
-            const Setting& r = rows[static_cast<std::size_t>(x.part == on_alert ? x.i / 3 : x.i)];
+            if (x.i < 0 || x.i >= static_cast<int>(rows.size())) break;
+            const Setting& r = rows[static_cast<std::size_t>(x.i)];
             switch (x.part) {
                 case on_pref:
                     if (r.kind == Setting::toggle || r.kind == Setting::toggle_right) set_pref(m, r, r.value == "1" ? "0" : "1", o);
                     else if (r.kind == Setting::combo_) {
-                        const auto c = pref_choices(r.label);
-                        if (!c.empty()) {
-                            const auto it = std::ranges::find(c, r.value);
-                            set_pref(m, r, c[it == c.end() ? 0 : static_cast<std::size_t>((it - c.begin() + 1) % static_cast<std::ptrdiff_t>(c.size()))], o);
-                        }
+                        // open its list under it, the current choice lit
+                        const auto c = pref_choices(r.label, p.fonts);
+                        p.open = x.i;
+                        p.open_at = x.at;
+                        const auto it = std::ranges::find(c, r.value);
+                        p.hover = it == c.end() ? 0 : static_cast<int>(it - c.begin());
+                        if (ScrollState* sc = &m.scrolls["pref-dd"]) { sc->offset = {}; dropdown_reveal(*sc, p.hover, Look::of(m.theme, m.dark).ui_size); }
                     }
                     break;
                 case on_spin_up: case on_spin_down: {
                     std::string v = r.value;
-                    const int step = r.label.starts_with("Text zoom") ? 10 : r.label.starts_with("Scrollback") ? 100 : 1;
-                    step_spin(v, x.part == on_spin_up ? step : -step, 0, 1 << 30);
+                    const bool is_size = r.label == "Text size";
+                    const int step = r.label == "Scrollback" ? 500 : 1;
+                    step_spin(v, x.part == on_spin_up ? step : -step, is_size ? 8 : 100, is_size ? 32 : 100000);
                     set_pref(m, r, v, o);
                     break;
                 }
-                case on_alert: {
-                    std::string v = r.value.size() < 3 ? "000" : r.value;
-                    char& b = v[static_cast<std::size_t>(x.i % 3)];
-                    b = b == '1' ? '0' : '1';
-                    set_pref(m, r, v, o);
-                    break;
-                }
-                case on_browse:
-                    p.edit.row = x.i;
-                    networks::focus_field(m, Field::pref, true);
-                    p.edit.row = x.i;
-                    break;
                 default: break;
             }
             break;
@@ -1239,6 +1248,20 @@ inline bool key(Model& m, Tool t, Key k, Mods mods, Out& o) {
         return true;
     };
     const bool cell = m.field == Field::te_cell || m.field == Field::el_cell;
+    // an open Settings dropdown takes the keys: Up/Down pick, Enter takes it, Esc closes it
+    if (t == Tool::preferences && ts.prefs.open >= 0) {
+        PrefsState& p = ts.prefs;
+        const auto rows = pref_rows(p, m.win.menu.mac);
+        const int n = p.open < static_cast<int>(rows.size())
+            ? static_cast<int>(pref_choices(rows[static_cast<std::size_t>(p.open)].label, p.fonts).size()) : 0;
+        if (k == Key::escape) { p.open = -1; return true; }
+        if (k == Key::enter) { handle(m, {t, on_pick, p.hover, 1}, o); return true; }
+        if ((k == Key::up || k == Key::down) && n > 0) {
+            p.hover = std::clamp(p.hover + (k == Key::down ? 1 : -1), 0, n - 1);
+            dropdown_reveal(m.scrolls["pref-dd"], p.hover, Look::of(m.theme, m.dark).ui_size);
+            return true;
+        }
+    }
     if (k == Key::escape) {
         if (cell) { networks::focus_field(m, Field::none, false); ts.te.edit = -1; ts.el.edit_col = -1; return true; }
         close(m, t);

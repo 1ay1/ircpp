@@ -1,117 +1,26 @@
 #pragma once
-// ircpp/ui.hpp — what every ircpp widget is handed
+// ircpp/ui.hpp — the whole widget kit (namespace ircpp::ui)
 //
-// Like mayag's own controls (widget/control.hpp): a widget DRAWS the values
-// it is given and NAMES the nodes a user can act on (id_of(id[, i])). Hover,
-// press and focus are read from the frame (Ctx), never stored; what a click
-// means is the program's update(). Ui bundles the frame with the Look.
-//
-//   Ui u{look, ctx()};
-//   button(u, "connect", "C_onnect", {.is_default = true})
-//
-// Ui models mayag::dsl::ControlContext, so stock mayag widgets take it too.
+// Include what you use; this is for sketching and for the gallery.
 
-#include "look.hpp"
-
-#include <mayag/mayag.hpp>
-
-#include <string>
-#include <string_view>
-#include <vector>
-
-namespace ircpp {
-
-struct Ui {
-    const Look& L;
-    const Ctx&  c;
-    Theme       theme;
-
-    Ui(const Look& look, const Ctx& ctx) : L(look), c(ctx), theme(look.theme()) {}
-
-    [[nodiscard]] bool hovered(std::uint64_t id) const noexcept { return c.hovered(id); }
-    [[nodiscard]] bool pressed(std::uint64_t id) const noexcept { return c.pressed(id); }
-    [[nodiscard]] bool focused(std::uint64_t id) const noexcept { return c.focused(id); }
-    [[nodiscard]] bool hov(std::string_view id) const noexcept { return c.hovered(node_id(id)); }
-    [[nodiscard]] bool hov(std::string_view id, std::size_t i) const noexcept { return c.hovered(node_id(id, i)); }
-    [[nodiscard]] bool prs(std::string_view id) const noexcept { return c.pressed(node_id(id)); }
-    [[nodiscard]] bool prs(std::string_view id, std::size_t i) const noexcept { return c.pressed(node_id(id, i)); }
-    [[nodiscard]] bool foc(std::string_view id) const noexcept { return c.focused(node_id(id)); }
-
-    /// Advance of `s` in the frame's real font (an estimate outside a frame).
-    [[nodiscard]] float advance(std::string_view s, float size, bool mono) const {
-        TextStyle st;
-        st.size = size;
-        st.family = mono ? FontFamily::mono : FontFamily::ui;
-        return c.measurer().advance(s, st);
-    }
-    /// One cell of the chat font (it is monospace).
-    [[nodiscard]] float cell() const { return advance("0", L.text_size, true); }
-    /// One line of the chat box: xtext's font height + 1 (
-    /// Pango's line height, ~1.15 em for Menlo / DejaVu Sans Mono).
-    [[nodiscard]] float chat_line() const { return std::round(L.text_size * 1.15f) + 1.0f; }
-    /// A row of the tree / user list: the text plus the 4px + 3px cell padding
-    /// (2px + 1px with gui_compact).
-    [[nodiscard]] float list_row() const {
-        return std::round(L.list_font() * 1.25f) + (L.prefs.compact ? 3.0f : 7.0f);
-    }
-};
-
-// ── small text helpers ──────────────────────────────────────────────────
-
-/// A UI label in the GTK font. Mnemonic underscores ("C_onnect") are dropped:
-/// GTK4 only shows them while Alt is held.
-[[nodiscard]] inline std::string mnemonic_strip(std::string_view s) {
-    std::string r;
-    r.reserve(s.size());
-    for (std::size_t i = 0; i < s.size(); ++i) {
-        if (s[i] == '_' && i + 1 < s.size() && s[i + 1] == '_') { r += '_'; ++i; continue; }
-        if (s[i] == '_') continue;
-        r += s[i];
-    }
-    return r;
-}
-
-[[nodiscard]] inline auto label(const Ui& u, std::string_view s) {
-    return text_owned(mnemonic_strip(s)) | font(u.L.ui_size) | fg(u.L.ui.fg);
-}
-[[nodiscard]] inline auto label_c(const Ui& u, std::string_view s, Rgb c) {
-    return text_owned(mnemonic_strip(s)) | font(u.L.ui_size) | fg(c);
-}
-/// a dim-label
-[[nodiscard]] inline auto dim_label(const Ui& u, std::string_view s) {
-    return text_owned(std::string{s}) | font(u.L.ui_size) | fg(u.L.ui.dim);
-}
-/// the bold section headings of the Network List / Preferences (<b>...</b>)
-[[nodiscard]] inline auto heading(const Ui& u, std::string_view s) {
-    return text_owned(std::string{s}) | font(u.L.ui_size) | bold | fg(u.L.ui.fg);
-}
-/// <i><span size="smaller">...</span></i> notes under a setting
-[[nodiscard]] inline auto note(const Ui& u, std::string_view s) {
-    return text_owned(std::string{s}) | font(u.L.ui_size * 0.833f) | italic | fg(u.L.ui.fg) | wrap_text;
-}
-/// text in the chat font
-[[nodiscard]] inline auto mono(const Ui& u, std::string_view s, Rgb c) {
-    return text_owned(std::string{s}) | font(u.L.text_size) | monospace | fg(c);
-}
-
-/// A 1px rule: GtkSeparator (@borders), or a pane handle. They take their
-/// length from the parent's cross-axis stretch (the default), so they work
-/// in auto-sized rows too, where a 100% length would mean "the whole page".
-[[nodiscard]] inline Node hline(Rgb c, float thickness = 1.0f) {
-    return (box() | height(thickness) | bg(c)).build();
-}
-[[nodiscard]] inline Node vline(Rgb c, float thickness = 1.0f) {
-    return (box() | width(thickness) | bg(c)).build();
-}
-[[nodiscard]] inline Node gap_box(float w, float h) { return (box() | size(w, h)).build(); }
-
-/// Build a vector<Node> from any mix of elements and Nodes.
-template <class... Ks>
-[[nodiscard]] std::vector<Node> nodes(Ks&&... ks) {
-    std::vector<Node> v;
-    v.reserve(sizeof...(Ks));
-    (v.push_back(Node(std::forward<Ks>(ks))), ...);
-    return v;
-}
-
-}  // namespace ircpp
+#include <ircpp/ui/base.hpp>
+#include <ircpp/ui/bouncer.hpp>
+#include <ircpp/ui/chanview.hpp>
+#include <ircpp/ui/cmdpopup.hpp>
+#include <ircpp/ui/controls.hpp>
+#include <ircpp/ui/dialog.hpp>
+#include <ircpp/ui/editors.hpp>
+#include <ircpp/ui/icons.hpp>
+#include <ircpp/ui/inputbar.hpp>
+#include <ircpp/ui/input_edit.hpp>
+#include <ircpp/ui/listview.hpp>
+#include <ircpp/ui/look.hpp>
+#include <ircpp/ui/main_window.hpp>
+#include <ircpp/ui/menu.hpp>
+#include <ircpp/ui/menu_nav.hpp>
+#include <ircpp/ui/palette.hpp>
+#include <ircpp/ui/popups.hpp>
+#include <ircpp/ui/userlist.hpp>
+#include <ircpp/ui/utility.hpp>
+#include <ircpp/ui/windows.hpp>
+#include <ircpp/ui/xtext.hpp>

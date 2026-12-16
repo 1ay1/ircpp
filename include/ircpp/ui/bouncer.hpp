@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-namespace ircpp {
+namespace ircpp::ui {
 
 /// GtkSwitch: a 46x26 pill with a round knob, the accent when on.
 [[nodiscard]] inline Node switch_toggle(const Ui& u, std::string_view id, bool on, std::size_t i = no_index) {
@@ -355,4 +355,4 @@ struct BouncerWindowState {
             | gap(8) | pad(12) | fill_both() | bg(k.bg)).build();
 }
 
-}  // namespace ircpp
+}  // namespace ircpp::ui

@@ -15,10 +15,12 @@
 #include "listview.hpp"
 #include "xtext.hpp"
 
+#include <ircpp/core/text_events.hpp>
+
 #include <string>
 #include <vector>
 
-namespace ircpp {
+namespace ircpp::ui {
 
 // ── the shared list editor ──────────────────────────────────────────────
 
@@ -116,94 +118,14 @@ struct EditListState {
 
 // ── Text Events ─────────────────────────────────────────────────────────
 
-struct EventFormat {
-    std::string name, format;
-    std::vector<std::string> args;   ///< what $1, $2 ... are
-};
-
-/// A sample of the events, with their default formats.
-[[nodiscard]] inline std::vector<EventFormat> default_text_events() {
-    const std::vector<std::string> nick{"Nickname"}, chan{"Channel Name"};
-    return {
-        {"Add Notify", "%C18*%O$t%C18$1%O added to notify list.", nick},
-        {"Ban List", "%C22*%O$t%C22$1%O: %C18$2%O on %C24$4%O by %C26$3%O", {"Channel", "Banmask", "Who set the ban", "Ban time"}},
-        {"Banned", "%C22*%O$tCannot join %C22$1 %O(%C20You are banned%O).", chan},
-        {"Beep", "", {}},
-        {"Capability List", "%C23*%O$tCapabilities supported: %C29$2%O", {"Server Name", "Capabilities"}},
-        {"Change Nick", "%C24*%O$t%C28$1%O is now known as %C18$2%O", {"Old nickname", "New nickname"}},
-        {"Channel Action", "%C18*$t%B$1%O $2", {"Nickname", "The action", "Mode char", "Identified text"}},
-        {"Channel Creation", "%C22*%O$tChannel %C22$1%O created %C24$2%O", {"The channel", "The time"}},
-        {"Channel Message", "%C18%H<%H$4$1%C18%H>%H%O$t$2", {"Nickname", "The text", "Mode char", "Identified text"}},
-        {"Channel Mode Generic", "%C22*%O$t%C26$1%O sets mode %C24$2$3%O on %C22$4%O", {"Nickname", "The sign", "The mode", "The channel"}},
-        {"Channel Msg Hilight", "%C19%H<%H$4%B$1%B%H>%H$t$2%O", {"Nickname", "The text", "Mode char", "Identified text"}},
-        {"Channel Notice", "-%C18$1%C/%C22$2%C-$t$3%O", {"Who it's from", "The Channel it's going to", "The message"}},
-        {"Connected", "%C23*%O$tConnected. Now logging in.", {}},
-        {"Disconnected", "%C20*%O$tDisconnected (%C20$1%O)", {"Error"}},
-        {"Generic Message", "$1$t$2", {"Left message", "Right message"}},
-        {"Invited", "%C24*%O$tYou have been invited to %C22$1%O by %C18$2%O (%C29$3%O)", {"Channel Name", "Nick of person who invited you", "Server Name"}},
-        {"Join", "%C23*$t$1 ($3%C23) has joined", {"The nick of the joining person", "The channel being joined", "The host of the person", "The account of the person"}},
-        {"Kick", "%C22*%O$t%C26$1%C has kicked %C18$2%C from %C22$3%C (%C24$4%O)", {"The nickname of the kicker", "The person being kicked", "The channel", "The reason"}},
-        {"Message Send", "%O>%C18$1%C<%O$t$2", {"Receiver", "Message"}},
-        {"Motd", "%C29*%O$t%C29$1%O", {"Text", "Server Name", "Raw Numeric or Identifier"}},
-        {"Notice", "%O-%C18$1%O-$t$2", {"Who it's from", "The message"}},
-        {"Part", "%C24*$t$1 ($2%C24) has left", {"The nick of the person leaving", "The host of the person", "The channel"}},
-        {"Private Message", "%C18*%C18$3$1*%O$t$2", {"Nickname", "The message", "Identified text"}},
-        {"Quit", "%C24*$t$1 has quit ($2)", {"Nick", "Reason", "Host"}},
-        {"Server Text", "%C29*%O$t$1", {"Text", "Server Name", "Raw Numeric or Identifier"}},
-        {"Topic", "%C22*%O$tTopic for %C22$1%C is: $2%O", {"Channel", "Topic"}},
-        {"Topic Change", "%C22*%O$t%C26$1%C has changed the topic to: $2%O", {"Nick of person who changed the topic", "Topic", "Channel"}},
-        {"Your Action", "%C20*$t%B$1%B %C30$2%O", {"Nickname", "The action", "Mode char"}},
-        {"Your Message", "%C20%H<%H$4$1%H>%H%O%C30$t$2%O", {"Nickname", "The text", "Mode char", "Identified text"}},
-    };
-}
-
-/// A format with its $-arguments filled in, as mIRC codes: %C -> ^C,
-/// %B ^B, %O ^O, %U ^_, %I ^], %H ^H, %R ^V, $t a tab, %% a %.
-[[nodiscard]] inline std::string format_event(std::string_view fmt, const std::vector<std::string>& args) {
-    std::string out;
-    for (std::size_t i = 0; i < fmt.size(); ++i) {
-        const char c = fmt[i];
-        if (c == '%' && i + 1 < fmt.size()) {
-            switch (fmt[++i]) {
-                case 'C': out += '\003'; break;
-                case 'B': out += '\002'; break;
-                case 'O': out += '\017'; break;
-                case 'U': out += '\037'; break;
-                case 'I': out += '\035'; break;
-                case 'H': out += '\010'; break;
-                case 'R': out += '\026'; break;
-                case '%': out += '%'; break;
-                default: out += '%'; out += fmt[i]; break;
-            }
-        } else if (c == '$' && i + 1 < fmt.size() && fmt[i + 1] == 't') {
-            out += '\t'; ++i;
-        } else if (c == '$' && i + 1 < fmt.size() && fmt[i + 1] >= '1' && fmt[i + 1] <= '9') {
-            const std::size_t n = static_cast<std::size_t>(fmt[++i] - '1');
-            if (n < args.size()) out += args[n];
-        } else out += c;
-    }
-    return out;
-}
-
-/// Sample arguments for an event's preview.
-[[nodiscard]] inline std::vector<std::string> sample_args(const EventFormat& e) {
-    std::vector<std::string> a;
-    for (std::size_t i = 0; i < e.args.size(); ++i) {
-        const std::string& h = e.args[i];
-        if (h.find("ick") != std::string::npos || h == "Receiver" || h.starts_with("Who")) a.push_back(i == 0 ? "alice" : "bob");
-        else if (h.find("hannel") != std::string::npos) a.push_back("#ircpp");
-        else if (h == "Mode char") a.push_back("@");
-        else if (h == "Identified text" || h.starts_with("Raw")) a.push_back("");
-        else if (h.find("ost") != std::string::npos) a.push_back("~alice@user/alice");
-        else if (h.starts_with("Server")) a.push_back("irc.libera.chat");
-        else a.push_back(i == 1 ? "hello there" : h);
-    }
-    return a;
-}
+using core::EventFormat;
+using core::default_text_events;
+using core::format_event;
+using core::sample_args;
 
 struct TextEventsState {
     std::vector<EventFormat> events = default_text_events();
-    int selected = 8;              ///< "Channel Message"
+    int selected = static_cast<int>(core::Ev::chan_message);
     int edit = -1;                 ///< editing the selected row's Text
     std::string edit_text;
     ChatState preview;             ///< what Test All / an edit printed
@@ -364,4 +286,4 @@ struct SoundsState {
             | pad(6) | fill_both()).build();
 }
 
-}  // namespace ircpp
+}  // namespace ircpp::ui

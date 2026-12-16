@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-namespace ircpp {
+namespace ircpp::ui {
 
 struct User {
     std::string nick;
@@ -124,4 +124,4 @@ struct User {
     return (v_list(std::move(rows), 1) | fill_width()).build();
 }
 
-}  // namespace ircpp
+}  // namespace ircpp::ui

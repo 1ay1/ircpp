@@ -26,7 +26,7 @@
 #include <string>
 #include <vector>
 
-namespace ircpp {
+namespace ircpp::ui {
 
 struct SessionView {
     enum Type { server, channel, dialog } type = channel;
@@ -285,4 +285,4 @@ namespace detail {
     return (z(std::move(layers)) | fill_both()).build();
 }
 
-}  // namespace ircpp
+}  // namespace ircpp::ui

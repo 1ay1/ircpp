@@ -19,13 +19,13 @@
 //     (gui_jump_button), XTEXT_BG with a 1px fg/.5 edge; MARK colours hovered
 
 #include "controls.hpp"
-#include "ircfmt.hpp"
+#include <ircpp/irc/format.hpp>
 
 #include <algorithm>
 #include <string>
 #include <vector>
 
-namespace ircpp {
+namespace ircpp::ui {
 
 struct ChatLine {
     std::string stamp;        ///< already formatted ("12:31 ")
@@ -274,4 +274,4 @@ namespace detail {
                      | fill_both() | bg(L.pal.bg())).build());
 }
 
-}  // namespace ircpp
+}  // namespace ircpp::ui

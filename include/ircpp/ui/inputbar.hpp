@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-namespace ircpp {
+namespace ircpp::ui {
 
 struct ModeState {
     bool c = false, n = true, t = true, i = false, m = false;
@@ -126,4 +126,4 @@ struct SearchState {
             | align(Align::stretch) | bg(k.fg.fade(0.06f)) | margin(2, 0) | fill_width()).build();
 }
 
-}  // namespace ircpp
+}  // namespace ircpp::ui

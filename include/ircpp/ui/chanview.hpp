@@ -21,7 +21,7 @@
 #include <string>
 #include <vector>
 
-namespace ircpp {
+namespace ircpp::ui {
 
 enum class ChanKind { server, channel, dialog, util };
 enum class Activity { none = 0, data = 1, message = 2, highlight = 3 };
@@ -187,4 +187,4 @@ struct TabStripOpts {
     return (list(ax, std::move(strip), 0) | align(o.vertical ? Align::stretch : Align::center) | fill_width()).build();
 }
 
-}  // namespace ircpp
+}  // namespace ircpp::ui

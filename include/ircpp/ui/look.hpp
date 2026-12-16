@@ -19,7 +19,7 @@
 
 #include <string>
 
-namespace ircpp {
+namespace ircpp::ui {
 
 using namespace mayag;
 using namespace mayag::dsl;
@@ -143,4 +143,4 @@ struct Look {
     }
 };
 
-}  // namespace ircpp
+}  // namespace ircpp::ui

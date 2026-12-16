@@ -12,11 +12,13 @@
 
 #include <mayag/mayag.hpp>
 
+#include <ircpp/core/text_events.hpp>
+
 #include <array>
 #include <cstdint>
 #include <string_view>
 
-namespace ircpp {
+namespace ircpp::ui {
 
 using Rgb = mayag::Color<mayag::Srgb>;
 
@@ -91,14 +93,7 @@ struct Palette {
     }
 };
 
-/// The palette slot a nick is drawn in.
-/// Black/white, the greys and the near-identical yellows are left out.
-[[nodiscard]] constexpr int nick_color_index(std::string_view nick) {
-    constexpr int rcolors[] = {19, 20, 22, 24, 25, 26, 27, 28, 29};
-    int sum = 0;
-    // HexChat sums `char`, which is unsigned here (-funsigned-char)
-    for (unsigned char ch : nick) sum += ch;
-    return rcolors[sum % 9];
-}
+/// The palette slot a nick is drawn in (the chat's and the user list's agree).
+[[nodiscard]] constexpr int nick_color_index(std::string_view nick) { return core::nick_color(nick); }
 
-}  // namespace ircpp
+}  // namespace ircpp::ui

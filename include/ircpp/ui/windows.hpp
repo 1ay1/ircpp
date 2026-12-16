@@ -25,7 +25,7 @@
 #include <string>
 #include <vector>
 
-namespace ircpp {
+namespace ircpp::ui {
 
 /// The default size of each window.
 [[nodiscard]] inline Vec2 window_size(std::string_view which) {
@@ -526,4 +526,4 @@ struct ChannelListState {
             | gap(8) | align(Align::center) | pad(5, 5, 0, 5) | fill_both() | bg(L.ui.bg)).build();
 }
 
-}  // namespace ircpp
+}  // namespace ircpp::ui

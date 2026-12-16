@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-namespace ircpp {
+namespace ircpp::ui {
 
 struct Column {
     std::string title;
@@ -144,4 +144,4 @@ struct ListState {
     return frame(u, (v_list(std::move(lines)) | fill_both() | bg(k.base)).build());
 }
 
-}  // namespace ircpp
+}  // namespace ircpp::ui

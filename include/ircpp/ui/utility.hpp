@@ -22,7 +22,7 @@
 #include <string>
 #include <vector>
 
-namespace ircpp {
+namespace ircpp::ui {
 
 // ── Friends List ────────────────────────────────────────────────────────
 
@@ -355,4 +355,4 @@ namespace detail {
     return (v_list(std::move(rows)) | pad(5) | fill_both() | bg(k.bg)).build();
 }
 
-}  // namespace ircpp
+}  // namespace ircpp::ui

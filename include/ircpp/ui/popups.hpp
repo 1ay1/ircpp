@@ -25,7 +25,7 @@
 #include <string>
 #include <vector>
 
-namespace ircpp {
+namespace ircpp::ui {
 
 // ── menus ───────────────────────────────────────────────────────────────
 
@@ -332,4 +332,4 @@ struct FileChooserState {
             | fill_both() | bg(k.bg)).build();
 }
 
-}  // namespace ircpp
+}  // namespace ircpp::ui

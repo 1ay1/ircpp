@@ -6,7 +6,7 @@
 //   ircpp-gallery --headless              scripted self-check (CI)
 
 #include "demo.hpp"
-#include <ircpp/all.hpp>
+#include <ircpp/ui.hpp>
 
 #include <mayag/backend/tiled.hpp>
 
@@ -15,7 +15,7 @@
 #include <filesystem>
 #include <string>
 
-using namespace ircpp;
+using namespace ircpp::ui;
 using namespace demo_state;
 
 namespace {

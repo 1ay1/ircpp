@@ -10,9 +10,9 @@
 //   tree_icon    server, channel, dialog and utility, 16px
 //   glyph icons  close, the pan arrows, the expander, error
 
-#include "ui.hpp"
+#include "base.hpp"
 
-namespace ircpp {
+namespace ircpp::ui {
 
 /// The user-mode prefix a user list row shows an icon for.
 enum class Prefix { none, voice, halfop, op, owner, founder, netop };
@@ -116,4 +116,4 @@ enum class TreeIcon { server, channel, dialog, util };
             | center | size(px, px) | pill | bg(hex(0xcc0000))).build();
 }
 
-}  // namespace ircpp
+}  // namespace ircpp::ui

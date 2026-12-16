@@ -1,0 +1,135 @@
+#pragma once
+// ircpp/core/model.hpp — what the client knows: servers, sessions, lines
+//
+// Plain values, no behaviour beyond small queries: Client (client.hpp) is the
+// only thing that changes them, and the UI only reads them. Ids are strong
+// types, so a SessionId can't be passed where a ServerId is wanted.
+
+#include "text_events.hpp"
+
+#include <ircpp/irc/isupport.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace ircpp::core {
+
+using Clock = std::chrono::system_clock;
+using Time  = Clock::time_point;
+
+enum class ServerId  : std::uint32_t {};
+enum class SessionId : std::uint32_t {};
+
+/// How much happened in a session you aren't looking at (tree/tab colour)
+enum class Activity : std::uint8_t { none, data, message, highlight };
+
+enum class Kind : std::uint8_t { server, channel, query };
+
+struct Line {
+    Time        at{};
+    Ev          ev = Ev::generic;
+    std::string text;            ///< "left\tright", mIRC-coded
+    bool        highlight = false;
+};
+
+struct Member {
+    std::string nick;
+    std::string prefixes;        ///< status symbols, highest first ("@+")
+    std::string user, host, account, realname;
+    bool        away = false;
+
+    [[nodiscard]] char top() const noexcept { return prefixes.empty() ? '\0' : prefixes.front(); }
+};
+
+struct Session {
+    SessionId   id{};
+    ServerId    server{};
+    Kind        kind = Kind::server;
+    std::string name;
+
+    // channels
+    std::string topic, topic_by;
+    Time        topic_at{};
+    std::string modes;           ///< "+nt"
+    std::vector<Member> members; ///< sorted: rank, then name
+    bool        joined = false;
+    bool        names_open = false;   ///< a NAMES reply is coming in
+
+    std::vector<Line> lines;
+    std::size_t first_line = 0;  ///< the number of the first kept line (older ones were trimmed)
+    std::optional<std::size_t> marker;   ///< lines read up to (absolute line number)
+
+    Activity activity = Activity::none;
+    int      unread = 0, mentions = 0;
+
+    std::uint64_t rev = 0;           ///< bumped on every change
+    std::uint64_t members_rev = 0;   ///< bumped when the member list changes
+
+    [[nodiscard]] std::size_t line_count() const noexcept { return first_line + lines.size(); }
+    [[nodiscard]] bool is_channel() const noexcept { return kind == Kind::channel; }
+};
+
+/// One network's settings, as the Network List edits them.
+struct NetworkConfig {
+    std::string   name;
+    std::string   host;
+    std::uint16_t port = 6697;
+    bool          tls = true;
+    bool          verify_tls = true;
+    std::string   nick = "ircpp", nick2, user = "ircpp", realname = "ircpp user";
+    std::string   password;                   ///< server password (PASS)
+    std::string   sasl_user, sasl_password;   ///< SASL PLAIN, when set
+    std::vector<std::string> autojoin;        ///< "#chan" or "#chan key"
+    std::vector<std::string> commands;        ///< run once registered ("msg NickServ ...")
+    std::string   quit_message = "Leaving";
+    bool          autoconnect = false;
+    bool          favourite = false;
+
+    friend bool operator==(const NetworkConfig&, const NetworkConfig&) = default;
+};
+
+enum class LinkState : std::uint8_t { offline, connecting, registering, online };
+
+struct Server {
+    ServerId      id{};
+    SessionId     tab{};          ///< its server session
+    NetworkConfig cfg;
+    LinkState     state = LinkState::offline;
+    std::string   nick;           ///< ours, as the server knows it
+    std::string   name;           ///< the server's own name (from 001's source)
+    irc::ISupport isupport;
+    std::vector<std::string> caps;   ///< acknowledged capabilities
+    bool          away = false;
+    std::optional<Time> ping_sent;   ///< a lag probe in flight
+    std::chrono::milliseconds lag{};
+    int           nick_tries = 0;
+    int           generation = 0;    ///< bumped on every connect: names the link
+    std::vector<std::string> who_pending;   ///< channels whose WHO reply is silent
+    std::vector<std::string> offered_caps;  ///< CAP LS, while it spans several lines
+
+    [[nodiscard]] bool has_cap(std::string_view c) const {
+        return std::ranges::find(caps, c) != caps.end();
+    }
+    [[nodiscard]] bool online() const noexcept { return state == LinkState::online; }
+};
+
+// ── what the client asks the outside world to do ───────────────────────
+
+namespace fx {
+struct Send       { ServerId server; std::string line; };
+struct Connect    { ServerId server; std::string host; std::uint16_t port; bool tls; bool verify; int generation; };
+struct Disconnect { ServerId server; };
+struct Focus      { SessionId session; };
+struct Notify     { std::string title, body; };
+struct Beep       {};
+}  // namespace fx
+
+using Effect  = std::variant<fx::Send, fx::Connect, fx::Disconnect, fx::Focus, fx::Notify, fx::Beep>;
+using Effects = std::vector<Effect>;
+
+}  // namespace ircpp::core

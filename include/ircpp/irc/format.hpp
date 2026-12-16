@@ -14,7 +14,7 @@
 #include <string_view>
 #include <vector>
 
-namespace ircpp {
+namespace ircpp::irc {
 
 struct Run {
     std::string text;
@@ -153,4 +153,4 @@ struct Split { std::string_view left, right; };
     return n;
 }
 
-}  // namespace ircpp
+}  // namespace ircpp::irc

@@ -19,14 +19,14 @@
 // insensitive controls get no id, so they can't be hovered or clicked.
 
 #include "icons.hpp"
-#include "ircfmt.hpp"
-#include "ui.hpp"
+#include <ircpp/irc/format.hpp>
+#include "base.hpp"
 
 #include <mayag/widget/virtual_list.hpp>
 
 #include <optional>
 
-namespace ircpp {
+namespace ircpp::ui {
 
 inline constexpr std::size_t no_index = static_cast<std::size_t>(-1);
 /// parts of a compound control that aren't an option index (as mayag's)
@@ -375,4 +375,4 @@ namespace detail {
             | margin(2, 4) | fill_width()).build();
 }
 
-}  // namespace ircpp
+}  // namespace ircpp::ui

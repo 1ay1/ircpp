@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-namespace ircpp {
+namespace ircpp::ui {
 
 /// A dialog: its body and the action row. Buttons: id_of(id, response index).
 struct DialogButton {
@@ -68,4 +68,4 @@ struct MessageOpts {
     return dialog_shell(u, id, std::move(body), {{"_Cancel"}, {"_OK", true}});
 }
 
-}  // namespace ircpp
+}  // namespace ircpp::ui

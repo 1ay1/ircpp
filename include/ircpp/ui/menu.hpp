@@ -21,7 +21,7 @@
 #include <string>
 #include <vector>
 
-namespace ircpp {
+namespace ircpp::ui {
 
 struct MenuEntry {
     enum Kind { item, check, radio, separator, submenu } kind = item;
@@ -154,23 +154,35 @@ inline std::string acc(const MenuState& s, std::string_view k) {
 
 /// The nick menu (popup.conf): the nick as a submenu of what is known about
 /// them, then the actions.
-[[nodiscard]] inline std::vector<MenuEntry> nick_menu(std::string_view nick, std::string_view host = "~alice@user/alice") {
+/// What the nick menu's first submenu says about the user.
+struct NickInfo {
+    std::string nick, userhost, account, realname, server, last_msg;
+};
+
+[[nodiscard]] inline std::vector<MenuEntry> nick_menu(const NickInfo& n) {
     using E = MenuEntry;
     const auto it = [](std::string l) { return E{E::item, std::move(l)}; };
     const auto sub = [](std::string l, std::vector<E> items) { return E{E::submenu, std::move(l), {}, false, true, std::move(items)}; };
+    const auto or_unknown = [](const std::string& s) { return s.empty() ? std::string{"Unknown"} : s; };
     std::vector<E> kb{it("Kick"), it("Ban"), E::sep(), it("Ban *!*@*.host"), it("Ban *!*@domain"), it("Ban *!*user@*.host"),
                       it("Ban *!*user@domain"), E::sep(), it("KickBan *!*@*.host"), it("KickBan *!*@domain"),
                       it("KickBan *!*user@*.host"), it("KickBan *!*user@domain")};
     return {
-        sub(std::string{nick}, {it("User: " + std::string{nick} + "!" + std::string{host}), it("Account: " + std::string{nick}),
-                                it("Country: Unknown"), it("Real Name: " + std::string{nick}), it("Server: irc.libera.chat"),
-                                it("Last Msg: 2 minutes ago")}),
+        sub(n.nick, {it("User: " + n.nick + "!" + or_unknown(n.userhost)), it("Account: " + or_unknown(n.account)),
+                     it("Real Name: " + or_unknown(n.realname)), it("Server: " + or_unknown(n.server)),
+                     it("Last Msg: " + or_unknown(n.last_msg))}),
         E::sep(),
         it("_Open Dialog Window"), it("_Send a File\u2026"), it("_User Info (WhoIs)"), it("_Add to Friends List\u2026"),
         it("_Ignore"),
         sub("O_perator Actions", {it("Give Ops"), it("Take Ops"), E::sep(), it("Give Voice"), it("Take Voice"), E::sep(),
                                  sub("Kick/Ban", std::move(kb))}),
     };
+}
+
+/// The gallery's sample: made-up details.
+[[nodiscard]] inline std::vector<MenuEntry> nick_menu(std::string_view nick, std::string_view host = "~alice@user/alice") {
+    return nick_menu(NickInfo{std::string{nick}, std::string{host}, std::string{nick}, std::string{nick},
+                              "irc.libera.chat", "2 minutes ago"});
 }
 
 // ── drawing ─────────────────────────────────────────────────────────────
@@ -261,4 +273,4 @@ struct MenuPaint {
     return (v_list(std::move(rows)) | min_size(160, 0) | bg(k.base) | border(1, colors::black.fade(0.23f))).build();
 }
 
-}  // namespace ircpp
+}  // namespace ircpp::ui

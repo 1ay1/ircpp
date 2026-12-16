@@ -4,7 +4,7 @@
 // little bit of behaviour the gallery's live window has (pick a channel,
 // open a menu, type, scroll) — the routing an app built on ircpp would do.
 
-#include <ircpp/all.hpp>
+#include <ircpp/ui.hpp>
 
 #include <optional>
 #include <string>
@@ -13,7 +13,7 @@
 
 namespace demo_state {
 
-using namespace ircpp;
+using namespace ircpp::ui;
 
 // ── text events, in the classic default formats ──────────────
 
@@ -258,8 +258,9 @@ inline State make() {
                    {"#a-really-long-channel-name-here", "OFTC"}};
     s.edit.rows = editlist_preset("commands").rows;
     s.edit.selected = 5;
-    s.events.selected = 8;
-    for (int i : {8, 6, 16, 5}) {
+    s.events.selected = static_cast<int>(ircpp::core::Ev::chan_message);
+    for (ircpp::core::Ev ev : {ircpp::core::Ev::chan_message, ircpp::core::Ev::chan_action, ircpp::core::Ev::join, ircpp::core::Ev::change_nick}) {
+        const int i = static_cast<int>(ev);
         const EventFormat& e = s.events.events[static_cast<std::size_t>(i)];
         s.events.preview.lines.push_back({"", format_event(e.format, sample_args(e))});
     }
@@ -380,7 +381,7 @@ inline std::optional<Action> route_click(const State& s, const Clicked& c, Vec2 
     if (int i = which(c, "bw-btn", 3); i >= 0) return WizardButton{i};
     if (int i = which(c, "bw-choice", 3); i >= 0) return WizardButton{10 + i};
     if (int i = which(c, "chart", 32 * 14); i >= 0) {
-        const auto cps = ircpp::detail::code_points(char_chart_rows()[static_cast<std::size_t>(i / 32)]);
+        const auto cps = ircpp::ui::detail::code_points(char_chart_rows()[static_cast<std::size_t>(i / 32)]);
         if (static_cast<std::size_t>(i % 32) < cps.size()) return ChartInsert{cps[static_cast<std::size_t>(i % 32)].first};
     }
     return std::nullopt;

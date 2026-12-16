@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-namespace ircpp {
+namespace ircpp::ui {
 
 struct CmdItem {
     std::string name, middle, desc;
@@ -86,4 +86,4 @@ struct CmdPopupState {
     return (v_list(std::move(col)) | width(width_px) | bg(k.base) | border(1, k.fg.fade(0.3f))).build();
 }
 
-}  // namespace ircpp
+}  // namespace ircpp::ui

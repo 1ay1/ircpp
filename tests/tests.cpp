@@ -4,11 +4,11 @@
 // widgets are built and laid out to make sure they name the nodes update()
 // matches on and stay inside their frames.
 
-#include <ircpp/all.hpp>
+#include <ircpp/ui.hpp>
 
 #include <cstdio>
 
-using namespace ircpp;
+using namespace ircpp::ui;
 
 namespace {
 

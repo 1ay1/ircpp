@@ -129,6 +129,7 @@ struct EntryOpts {
     bool  error     = false;   ///< the dialog-error secondary icon
     bool  password  = false;
     bool  input_style = false; ///< the input box with gui_input_style: chat font + colours, square
+    bool  bare      = false;   ///< no frame: just the text on its fill (a flush input bar)
     float width     = 0;       ///< 0: grow
     int   caret     = -1;      ///< caret after this many bytes; -1: the end
     int   sel_from  = -1;      ///< a selection [sel_from, sel_to) in bytes
@@ -222,7 +223,7 @@ namespace detail {
     if (o.error) row.push_back(error_icon(14));
     Node n = (h_list(std::move(row), 4) | align(Align::center) | pad(0, L.modern() && is_input ? 10.0f : 5.0f)
               | min_size(0, is_input ? (L.modern() ? L.skin->control_h + 6 : 24.0f) : L.skin->control_h - (L.gtk2() ? 0.0f : 1.0f))).build();
-    Node e = paint::field(L, std::move(n), bgc, focus && !is_input, o.sensitive, is_input);
+    Node e = o.bare ? (node(std::move(n)) | bg(bgc)).build() : paint::field(L, std::move(n), bgc, focus && !is_input, o.sensitive, is_input);
     if (o.width > 0) e.style().layout.width = px(o.width);
     else { e.style().layout.grow = 1.0f; e.style().layout.shrink = 1.0f; }
     if (o.sensitive) { e.style().id = id64; e.style().cursor = CursorShape::text; }   // a disabled entry keeps the arrow

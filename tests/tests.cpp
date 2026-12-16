@@ -147,7 +147,7 @@ int main() {
         ok(!has_id(ig, node_id("ig-btn", 1)), "Delete needs a selection");
         static EditListState es;
         es.rows = editlist_preset("commands").rows;
-        ok(es.rows.size() == 30 && es.rows[0][0] == "ACTION", "User Commands come with their defaults");
+        ok(es.rows.size() == 12 && es.rows[0][0] == "BANS", "User Commands come with their defaults");
         ok(editlist_preset("replace").col2 == "Replace with", "Auto Replace names its columns");
         lays(edit_list(u, editlist_preset("commands"), es), "the list editor fills its window");
         static TextEventsState te;

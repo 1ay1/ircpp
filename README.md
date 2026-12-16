@@ -1,46 +1,108 @@
 # ircpp
 
-An IRC client in C++, drawn with [mayag](https://github.com/1ay1/mayag).
+An IRC client in C++26, drawn on the GPU by [mayag](https://github.com/1ay1/mayag).
 
-It has the classic IRC client look: a channel tree, a chat box with a nick column and timestamps, and a user list with mode icons. Everything is drawn on the GPU by mayag.
+It looks and works like the classic GTK clients: a network and channel tree on
+the left, the chat box with a timestamp column and right-aligned nicks, the user
+list with mode icons on the right, a menu bar, a topic bar, an input box with the
+nick button, the Network List on startup. Underneath it is new code, organised in
+layers that only see the layers below them.
 
-## Status
+```
+ircpp::irc    the protocol            headers only, no dependencies
+ircpp::core   the client              a state machine: no sockets, no clock, no UI
+ircpp::net    the connection          POSIX sockets, TLS through OpenSSL, flood control
+ircpp::ui     the widget kit          mayag
+app/          the program             an Elm loop that wires the four together
+```
 
-So far this is the widget kit, `include/ircpp/`. There's no IRC protocol code yet. The kit has:
+## Running it
 
-| Header | What |
-|--------|------|
-| `palette.hpp` | the 42-colour palette (mIRC 0-15, local 16-31, text/selection/marker/tab states), light and dark |
-| `look.hpp` | window chrome colours, look-affecting prefs, the mayag `Theme` derived from them |
-| `ircfmt.hpp` | mIRC codes (^B ^C ^D ^O ^V ^] ^^ ^_ ^H) to styled runs |
-| `controls.hpp` | button, entry (caret, selection, spelling squiggles), check, radio, spin, combo, frame, notebook tabs, scrollbar, meter, spread button box, tooltip |
-| `icons.hpp` | user-mode balls, tree icons, chevrons, all vector |
-| `menu.hpp` | menu bar, popover menus, the main menu, Usermenu and nick menu (popup.conf) |
-| `popups.hpp` | link / channel / tab / input box / chat text / tray menus, tooltips, link preview, notification, yes-no and number prompts, file chooser |
-| `chanview.hpp` | channel tree and tab strip, activity colours, unread counts |
-| `xtext.hpp` | the chat box: stamp column, right-aligned nicks, separator, marker line, wrapping, line selection, jump-to-latest |
-| `userlist.hpp` | user count, user list (scrolling, hostname column), lag/throttle meters, user list buttons |
-| `inputbar.hpp` | topic bar + mode buttons, nick button + input box, search bar, reply bar |
-| `cmdpopup.hpp` | the `/` command list over the input box |
-| `listview.hpp` | multi-column list: sortable headers, toggle cells, in-place editing, virtualised scrolling |
-| `dialog.hpp` | dialog shell, message / confirm dialogs, one-line prompt |
-| `windows.hpp` | Network List, Edit Network, Preferences (every page, Sounds included), Channel List, Ban List, File Transfers, About |
-| `utility.hpp` | Friends List (+ Add), URL Grabber, Raw Log, Plugins and Scripts, DCC Chat List, Mentions, Ignore list (+ stats), Join Channel, Jump To, Character Chart |
-| `editors.hpp` | the shared list editor with every preset (User Commands, Userlist Popup / Buttons, Dialog Buttons, Replace, URL Handlers, CTCP Replies, User menu), Text Events, Keyboard Shortcuts, the Sounds page |
-| `bouncer.hpp` | the Stay-online wizard (every page), the Bouncer window (Networks, Channels, Access, Storage), Add a network, switches |
-| `main_window.hpp` | the whole main window in every layout (tree / tabs, panes left / right / top / bottom), draggable panes, popups up to three menus deep, kept inside the window |
+```sh
+build/ircpp                                    # the Network List, then whatever you connect to
+build/ircpp --connect irc.libera.chat --join '#ircpp' --nick me
+build/ircpp --connect irc.example.net:6667 --plain
+build/ircpp --demo                             # a scripted network; nothing is sent anywhere
+build/ircpp --probe irc.libera.chat            # connect, register, print the MOTD, quit (no window)
+```
 
-Widgets follow mayag's rules: a widget draws the state it's given and names the nodes you can act on (`id_of(id, i)`). Hover, press and focus come from the frame. What a click means is decided in your `update()`.
+Settings, networks and edited text event formats are saved in
+`~/.config/ircpp/ircpp.conf` (or `$XDG_CONFIG_HOME/ircpp`), a plain text file.
+
+### What works
+
+- TLS (certificate and host name checked) or plain text, non-blocking connect, a
+  flood-control queue (8 lines at once, then one a second), lag probes and ping timeouts
+- registration with IRCv3 capabilities: `multi-prefix`, `away-notify`,
+  `account-notify`, `extended-join`, `server-time`, `chghost`, `message-tags`,
+  `userhost-in-names`, `invite-notify`, `cap-notify`; SASL PLAIN; a taken nick
+  falls back to the second choice, then adds `_`
+- channels, queries, the server tab; joins, parts, quits, kicks, nick changes,
+  topics, modes (prefixes kept ranked), away status, WHO, WHOIS, CTCP ACTION,
+  VERSION, PING, TIME, CLIENTINFO; highlights on your nick as a word
+- 30 `/commands` (`/help` lists them; anything else goes to the server as typed),
+  a `/` popup that lists them with their usage while you type
+- unread counts and activity colours in the tree, the marker line where you left
+  off, day separators, line selection and copy
+- the input box: history (Up/Down), Tab completion of nicks, channels and
+  commands, word moves and deletes, selection, cut/copy/paste (a multi-line paste
+  is sent line by line)
+- right-click menus on nicks, tabs and the chat; the menu bar by mouse or keyboard
+  (F10, arrows, Enter)
+- Ctrl+PgUp/PgDn or Alt+Left/Right switch tabs, Alt+1..9 jumps, Ctrl+W closes,
+  Ctrl+L clears, Ctrl+S opens the Network List, Ctrl+Q quits
+- the Network List and Edit Network: your nicks, the networks (add, rename,
+  remove, sort, favourites, filter), each network's server, TLS, autojoin
+  channels with keys, connect commands, identity and password, auto-connect
+
+The gallery (`build/ircpp-gallery`) draws every window the kit has, including
+the ones the client doesn't wire up yet (Preferences, Channel List, DCC,
+the bouncer wizard ...).
+
+## Code
+
+```
+include/ircpp/
+  irc/        message.hpp (IRCv3 tags, parse -> std::expected), casemap.hpp, isupport.hpp,
+              numeric.hpp, ctcp.hpp, format.hpp (mIRC codes -> styled runs)
+  core/       model.hpp (servers, sessions, members, lines; strong ids), client.hpp,
+              text_events.hpp, commands.hpp, settings.hpp
+  net/        link.hpp
+  ui/         the widgets (see the gallery), input_edit.hpp, menu_nav.hpp
+src/          core/client.cpp, core/settings.cpp, net/link.cpp
+app/          main.cpp (the program), model.hpp (Model and Msg), view_sync.hpp (client -> view),
+              network_windows.hpp, networks.hpp, demo_network.hpp
+tests/        core_tests.cpp (protocol and client, no window, no socket), tests.cpp (widgets)
+examples/     gallery.cpp, demo.hpp
+```
+
+`core::Client` never does anything itself: every input (a server line, typed
+text, the clock) returns `core::Effects` (send this line, open that socket, bring
+this session to the front), and the program carries them out. So the whole client
+is testable as plain function calls:
+
+```cpp
+core::Client c;
+auto id = c.add_network({.name = "Test", .host = "irc.test", .nick = "me"});
+c.connect(id, now);
+c.on_open(id, now);                              // -> CAP LS 302, NICK me, USER ...
+c.on_line(id, ":irc.test 001 me :Welcome", now);
+c.on_line(id, ":me!u@h JOIN #ircpp", now);       // -> Focus{#ircpp}
+c.input(c.focused(), "/me waves", now);          // -> Send{"PRIVMSG #ircpp :\x01ACTION waves\x01"}
+```
 
 ## Building
 
-mayag needs a C++26 compiler. Recent upstream clang works; on macOS that's `brew install llvm`.
+mayag needs a C++26 compiler. Recent upstream clang works; on macOS that's
+`brew install llvm`. TLS needs OpenSSL (`brew install openssl@3`); without it
+ircpp builds and connects in plain text only.
 
 ```sh
 git clone --recursive https://github.com/1ay1/ircpp
 cd ircpp
 cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=/opt/homebrew/opt/llvm/bin/clang++
 cmake --build build
+ctest --test-dir build      # protocol + client checks, widget checks, both programs' self-checks
 ```
 
 ## The gallery
@@ -52,8 +114,11 @@ build/ircpp-gallery --png main.png --scene main      # one screenshot (--dark, -
 sh tools/shots.sh /tmp/ircpp                         # every scene, light and dark
 python3 tools/sheet.py /tmp/ircpp /tmp/sheets all    # contact sheets of them (needs Pillow)
 build/ircpp-gallery --headless                       # scripted self-check
+build/ircpp --demo --png client.png                  # the real client, on the scripted network
 ```
 
 ## License
 
-MIT, see [LICENSE](LICENSE). mayag is a separate project under its own license.
+MIT, see [LICENSE](LICENSE). The code, the default text event formats, the
+command list and the editor presets are ircpp's own. mayag is a separate project
+under its own license.
